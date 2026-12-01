@@ -108,9 +108,15 @@ if [ -z "${ANDROID_JAR:-}" ]; then
             case "$ans" in y|Y|yes|YES) ;; *) die "android.jar is required (or set ANDROID_JAR)";; esac
         fi
         repo=https://dl.google.com/android/repository
-        zipname=$(curl -fsSL "$repo/repository2-3.xml" |
-            awk -v p="platforms;android-$API" \
-                'index($0, "path=\"" p "\"") {f=1} f && /<url>/ {gsub(/.*<url>|<\/url>.*/, ""); print; exit}')
+        # Save the index first: piping curl into an awk that exits early
+        # makes curl fail with "(23) Failure writing output".
+        zipname=
+        if curl -fsSL -o "$OUT/repository.xml" "$repo/repository2-3.xml"; then
+            zipname=$(awk -v p="platforms;android-$API" \
+                'index($0, "path=\"" p "\"") {f=1} f && /<url>/ {gsub(/.*<url>|<\/url>.*/, ""); print; exit}' \
+                "$OUT/repository.xml" || true)
+            rm -f "$OUT/repository.xml"
+        fi
         zipname=${zipname:-platform-34-ext7_r03.zip}
         info "downloading $zipname"
         curl -fL --progress-bar -o "$OUT/platform.zip" "$repo/$zipname"
