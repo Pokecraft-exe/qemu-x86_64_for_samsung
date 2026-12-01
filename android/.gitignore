@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+app/build/
+# Produced by build-qemu-android.sh
+app/src/main/jniLibs/
+app/src/main/assets/pc-bios/
