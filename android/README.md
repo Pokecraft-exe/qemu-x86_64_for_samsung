@@ -17,16 +17,18 @@ bash build-apk-termux.sh
 
 The script:
 
-1. installs any missing Termux packages (`openjdk-17`, `aapt2`, `d8`,
-   `apksigner`, `zipalign`, `zip`, `unzip`);
+1. installs any missing Termux packages (`openjdk-17`, `aapt2`, `zip`,
+   `unzip`, `curl`) and downloads Google's `d8` (r8) and `apksig` jars once
+   from Google's Maven repository. Everything Java-based runs on OpenJDK:
+   Termux's `d8`/`apksigner`/`dalvikvm` wrappers do not work on Android 15+;
 2. downloads `android.jar` (SDK Platform 34) once, after asking you to accept
-   the Android SDK license. You can pass your own copy with `ANDROID_JAR=...`;
-3. links the manifest and firmware with `aapt2`, compiles the Java code with
-   `javac` and `d8`, adds the QEMU executables, then aligns and signs the APK
-   with a debug key (`~/.android/debug.keystore`, created on the first run;
-   keep it so later builds install as updates);
-4. writes `android/build-apk/QEMU-x86_64.apk` and copies it to Downloads if
-   you have run `termux-setup-storage`. Install it from your file manager
+   the Android SDK license (or pass your own copy with `ANDROID_JAR=...`);
+3. links the manifest and firmware with `aapt2`, compiles with OpenJDK
+   `javac` + `d8`, adds the QEMU executables, then aligns and signs with a
+   debug key (`~/.android/debug.keystore`, created on the first run; keep it
+   so later builds install as updates);
+4. writes `android/build-apk/QEMU-x86_64.apk` (and copies it to Downloads if
+   you ran `termux-setup-storage`). Install it from your file manager
    (allow "install unknown apps" for it).
 
 No Gradle, Android Studio or NDK is needed. The QEMU executables are already
