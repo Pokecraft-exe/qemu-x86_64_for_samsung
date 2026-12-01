@@ -37,6 +37,12 @@ public class VmConfig implements Serializable {
     public String vncSocket;
     /** Enable user-mode (slirp) networking with an e1000 NIC. */
     public boolean network = true;
+    /**
+     * JIT mode: "default" (multi-threaded TCG), "single" (one host thread
+     * for all vCPUs), "splitwx" (separate writable/executable JIT mappings)
+     * or "bti" (also map JIT code with BTI protection).
+     */
+    public String jitMode = "default";
     /** Extra raw QEMU arguments, whitespace separated. */
     public String extraArgs = "";
 
@@ -47,7 +53,13 @@ public class VmConfig implements Serializable {
         add(a, "-machine", machine);
         // No KVM for an x86 guest on an arm64 phone: TCG JIT with a large
         // translation cache.
-        add(a, "-accel", "tcg,thread=multi,tb-size=256");
+        if ("single".equals(jitMode)) {
+            add(a, "-accel", "tcg,thread=single,tb-size=256");
+        } else if ("splitwx".equals(jitMode)) {
+            add(a, "-accel", "tcg,thread=multi,split-wx=on,tb-size=256");
+        } else {
+            add(a, "-accel", "tcg,thread=multi,tb-size=256");
+        }
         add(a, "-cpu", cpuModel);
         add(a, "-smp", Integer.toString(cpus));
         add(a, "-m", Integer.toString(memoryMb));

@@ -75,7 +75,8 @@ public class QemuService extends Service {
                 : (VmConfig) intent.getSerializableExtra(EXTRA_CONFIG);
         if (cfg == null) {
             if (!launcher.isRunning()) {
-                onVmExit();
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
             }
             return START_NOT_STICKY;
         }
@@ -88,7 +89,7 @@ public class QemuService extends Service {
                 notifyState(true);
             } catch (IOException | RuntimeException e) {
                 log("Failed to start QEMU: " + e.getMessage());
-                onVmExit();
+                onVmExit(-1);
             }
         }
         return START_NOT_STICKY;
@@ -185,7 +186,15 @@ public class QemuService extends Service {
         }
     }
 
-    private void onVmExit() {
+    private void onVmExit(int exitCode) {
+        // Keep the log and the reason so the activity can show them.
+        StringBuilder sb = new StringBuilder();
+        synchronized (logLines) {
+            for (String l : logLines) {
+                sb.append(l).append('\n');
+            }
+        }
+        ExitReport.save(this, exitCode, sb.toString());
         releaseWakeLock();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();

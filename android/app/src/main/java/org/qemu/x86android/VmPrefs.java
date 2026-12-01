@@ -96,6 +96,14 @@ final class VmPrefs {
         p.edit().putFloat("scale", v).apply();
     }
 
+    String jitMode() {
+        return p.getString("jit", "default");
+    }
+
+    void setJitMode(String v) {
+        p.edit().putString("jit", v).apply();
+    }
+
     String extraArgs() {
         return p.getString("extra", "");
     }
@@ -124,6 +132,7 @@ final class VmPrefs {
         c.display = display();
         c.network = network();
         c.extraArgs = extraArgs();
+        c.jitMode = jitMode();
         c.displayWidth = displayW;
         c.displayHeight = displayH;
         return c;

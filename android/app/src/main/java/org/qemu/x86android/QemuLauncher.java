@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntConsumer;
 
 /**
  * Runs the natively compiled QEMU executables shipped in the APK.
@@ -201,9 +202,10 @@ public final class QemuLauncher {
 
     /**
      * Starts the VM. Output (including the monitor) is streamed to
-     * {@code log}; {@code onExit} runs when QEMU terminates.
+     * {@code log}; {@code onExit} gets QEMU's exit code when it terminates
+     * (128 + signal number if it was killed by a signal).
      */
-    public synchronized void start(VmConfig cfg, LogListener log, Runnable onExit)
+    public synchronized void start(VmConfig cfg, LogListener log, IntConsumer onExit)
             throws IOException {
         if (isRunning()) {
             throw new IllegalStateException("VM already running");
@@ -222,6 +224,9 @@ public final class QemuLauncher {
 
         ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
         setupEnv(pb.environment());
+        if ("bti".equals(cfg.jitMode)) {
+            pb.environment().put("QEMU_ANDROID_JIT_BTI", "1");
+        }
         pb.directory(context.getFilesDir());
         final Process p = pb.start();
         vmProcess = p;
@@ -255,6 +260,7 @@ public final class QemuLauncher {
                 rc = -1;
             }
             log.onLine("QEMU exited with code " + rc);
+            final int exitCode = rc;
             synchronized (QemuLauncher.this) {
                 if (vmProcess == p) {
                     vmProcess = null;
@@ -262,7 +268,7 @@ public final class QemuLauncher {
                 }
             }
             if (onExit != null) {
-                onExit.run();
+                onExit.accept(exitCode);
             }
         }, "qemu-output");
         reader.setDaemon(true);

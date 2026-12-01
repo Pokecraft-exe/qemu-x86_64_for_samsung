@@ -3,6 +3,8 @@ package org.qemu.x86android;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -80,6 +82,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
             connectDisplay();
         } else {
             disconnectDisplay("VM stopped. Open the menu (☰) to start it.");
+            showExitReportIfAny();
         }
         updateKeepScreenOn();
         refreshMenu();
@@ -92,6 +95,8 @@ public class MainActivity extends Activity implements DisplayView.Callback {
             service.addStateListener(stateListener);
             if (service.isRunning()) {
                 connectDisplay();
+            } else if (showExitReportIfAny()) {
+                // the report dialog is shown first
             } else if (prefs.firstRun() || (prefs.diskPath() == null && prefs.isoPath() == null)) {
                 prefs.setFirstRunDone();
                 showBootMediaDialog();
@@ -414,6 +419,15 @@ public class MainActivity extends Activity implements DisplayView.Callback {
             refreshMenu();
             openDrawerSilently();
         });
+        item("JIT mode", jitName(prefs.jitMode()), () -> choice("JIT mode (next start)",
+                new String[]{"Default (multi-threaded)",
+                        "Single-threaded (slower, most compatible)",
+                        "Split W^X (separate write/execute mappings)",
+                        "BTI protection on (hardening; may crash on some phones)"},
+                "single".equals(prefs.jitMode()) ? 1 : "splitwx".equals(prefs.jitMode()) ? 2
+                        : "bti".equals(prefs.jitMode()) ? 3 : 0,
+                i -> prefs.setJitMode(i == 1 ? "single" : i == 2 ? "splitwx" : i == 3 ? "bti"
+                        : "default")));
         item("Extra QEMU arguments", prefs.extraArgs().isEmpty() ? "none" : prefs.extraArgs(),
                 () -> textDialog("Extra QEMU arguments", prefs.extraArgs(),
                         InputType.TYPE_CLASS_TEXT, prefs::setExtraArgs));
@@ -426,6 +440,14 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         item("Convert image to qcow2…", "raw, vmdk, vdi, vhdx → qcow2",
                 () -> pick(REQ_TOOL_CONVERT));
         item("QEMU monitor & log", "Run monitor commands, see QEMU output", this::consoleDialog);
+        item("Last stop report", "Why QEMU last stopped, with its log", () -> {
+            ExitReport r = ExitReport.last(this);
+            if (r == null) {
+                toast("QEMU has not stopped yet");
+            } else {
+                showExitReport(r);
+            }
+        });
         if (!StoragePaths.hasAllFilesAccess(this)) {
             item("Allow file access", "Use disks and ISOs where they are, without copying",
                     this::requestAllFilesAccess);
@@ -1171,6 +1193,76 @@ public class MainActivity extends Activity implements DisplayView.Callback {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private static String jitName(String j) {
+        if ("single".equals(j)) {
+            return "Single-threaded";
+        }
+        if ("splitwx".equals(j)) {
+            return "Split W^X";
+        }
+        if ("bti".equals(j)) {
+            return "BTI protection on";
+        }
+        return "Default (multi-threaded)";
+    }
+
+    // ------------------------------------------------------------------
+    // Exit report: why QEMU stopped, with a copyable log
+    // ------------------------------------------------------------------
+
+    /** Shows the report of the last stop if it was not shown yet. */
+    private boolean showExitReportIfAny() {
+        ExitReport r = ExitReport.takeUnseen(this);
+        if (r == null || isFinishing()) {
+            return false;
+        }
+        showExitReport(r);
+        return true;
+    }
+
+    private void showExitReport(ExitReport r) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(8), dp(24), 0);
+        TextView reason = new TextView(this);
+        reason.setText(r.describe() + (r.exitCode == 128 + 4
+                ? "\n\nTry Settings \u2192 JIT mode \u2192 Single-threaded, and send the "
+                + "log (the lines starting with \"qemu: fatal signal\")."
+                : ""));
+        reason.setTypeface(Typeface.DEFAULT_BOLD);
+        reason.setPadding(0, 0, 0, dp(8));
+        box.addView(reason);
+        TextView log = new TextView(this);
+        log.setText(r.log.isEmpty() ? "(no output)" : r.log);
+        log.setTypeface(Typeface.MONOSPACE);
+        log.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        log.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(log);
+        int h = Math.round(getResources().getDisplayMetrics().heightPixels * 0.5f);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h));
+        sv.post(() -> sv.fullScroll(View.FOCUS_DOWN));
+
+        String full = r.describe() + "\n\n" + r.log;
+        new AlertDialog.Builder(this)
+                .setTitle(r.exitCode == 0 ? "VM stopped" : r.isCrash() ? "QEMU crashed" : "QEMU stopped")
+                .setView(box)
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Copy log", (d, w) -> {
+                    ClipboardManager cm = getSystemService(ClipboardManager.class);
+                    cm.setPrimaryClip(ClipData.newPlainText("QEMU log", full));
+                    toast("Log copied");
+                })
+                .setNegativeButton("Share", (d, w) -> {
+                    Intent send = new Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "QEMU log")
+                            .putExtra(Intent.EXTRA_TEXT, full);
+                    startActivity(Intent.createChooser(send, "Share QEMU log"));
+                })
+                .show();
     }
 
     private static String displayName(String d) {

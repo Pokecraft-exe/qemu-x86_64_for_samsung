@@ -77,6 +77,16 @@ unsigned __attribute__((constructor)) cpuinfo_init(void)
     info |= (hwcap2 & HWCAP2_BTI ? CPUINFO_BTI : 0);
     info |= (hwcap2 & HWCAP2_CSSC ? CPUINFO_CSSC : 0);
 #endif
+#ifdef __ANDROID__
+    /*
+     * Local Android port: don't map the JIT buffer with PROT_BTI unless
+     * asked to (QEMU_ANDROID_JIT_BTI=1). BTI is only hardening, and a
+     * BTI fault in JIT code kills the whole VM with SIGILL.
+     */
+    if (!getenv("QEMU_ANDROID_JIT_BTI")) {
+        info &= ~CPUINFO_BTI;
+    }
+#endif
 #ifdef CONFIG_DARWIN
     info |= sysctl_for_bool("hw.optional.arm.FEAT_LSE") * CPUINFO_LSE;
     info |= sysctl_for_bool("hw.optional.arm.FEAT_LSE2") * CPUINFO_LSE2;
