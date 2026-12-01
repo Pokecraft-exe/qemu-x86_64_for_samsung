@@ -17,7 +17,7 @@ bash build-apk-termux.sh
 
 The script:
 
-1. installs any missing Termux packages (`openjdk-17`, `aapt2`, `zip`,
+1. installs any missing Termux packages (`openjdk-21`, `aapt2`, `zip`,
    `unzip`, `curl`) and downloads Google's `d8` (r8) and `apksig` jars once
    from Google's Maven repository. Everything Java-based runs on OpenJDK:
    Termux's `d8`/`apksigner`/`dalvikvm` wrappers do not work on Android 15+;

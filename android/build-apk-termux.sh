@@ -73,8 +73,13 @@ ensure_cmd() {   # ensure_cmd COMMAND PACKAGE...
     die "'$cmd' not found. On Termux: pkg install $1"
 }
 
-# A real JDK (not a dalvikvm-based javac wrapper).
-is_jdk() { [ -x "$1/bin/javac" ] && [ -x "$1/bin/java" ] && "$1/bin/java" -version >/dev/null 2>&1; }
+# A real JDK: a working "java" that has the compiler module. The javac and
+# keytool launchers are not used: on some Android 15+ setups they abort with
+# "Native registration unable to find class ...ProtoLogNative", so the
+# compiler and keytool are started through "java -m" instead.
+is_jdk() {
+    [ -x "$1/bin/java" ] && "$1/bin/java" --list-modules 2>/dev/null | grep -q '^jdk.compiler@'
+}
 
 find_jdk() {
     if [ -n "${JAVA_HOME:-}" ] && is_jdk "$JAVA_HOME"; then
@@ -94,12 +99,12 @@ if [ "$IS_TERMUX" = 1 ]; then
     pkg update -y >/dev/null 2>&1 || true
 fi
 
-JDK=$(find_jdk) || { termux_install openjdk-17 || termux_install openjdk-21 || true; JDK=$(find_jdk); } ||
-    die "no OpenJDK found. On Termux: pkg install openjdk-17"
+JDK=$(find_jdk) || { termux_install openjdk-21 || termux_install openjdk-17 || true; JDK=$(find_jdk); } ||
+    die "no working OpenJDK found. On Termux: pkg install openjdk-21"
 JAVA="$JDK/bin/java"
-JAVAC="$JDK/bin/javac"
-KEYTOOL="$JDK/bin/keytool"
-info "using JDK $JDK"
+run_javac() { "$JAVA" -m jdk.compiler/com.sun.tools.javac.Main "$@"; }
+run_keytool() { "$JAVA" -m java.base/sun.security.tools.keytool.Main "$@"; }
+info "using JDK $JDK ($("$JAVA" -version 2>&1 | grep -v '^Picked up' | head -1))"
 
 AAPT2=${AAPT2:-aapt2}
 [ "$AAPT2" = aapt2 ] && ensure_cmd aapt2 aapt2 aapt
@@ -121,7 +126,7 @@ fetch_jar() {   # fetch_jar GROUP_PATH ARTIFACT VERSION
 R8_JAR=$(fetch_jar com/android/tools r8 "$R8_VERSION")
 APKSIG_JAR=$(fetch_jar com/android/tools/build apksig "$APKSIG_VERSION")
 if [ ! -f "$TOOLS/ApkSign.class" ] || [ "$HERE/tools/ApkSign.java" -nt "$TOOLS/ApkSign.class" ]; then
-    "$JAVAC" -nowarn -cp "$APKSIG_JAR" -d "$TOOLS" "$HERE/tools/ApkSign.java" 2>&1 |
+    run_javac -nowarn -cp "$APKSIG_JAR" -d "$TOOLS" "$HERE/tools/ApkSign.java" 2>&1 |
         grep -v -e '^Note:' -e '^Picked up' || true
     [ -f "$TOOLS/ApkSign.class" ] || die "could not compile tools/ApkSign.java"
 fi
@@ -212,7 +217,7 @@ sed "s|<manifest |<manifest package=\"$PKG\" |" \
 # ---------------------------------------------------------------------------
 info "javac"
 find "$HERE/app/src/main/java" -name '*.java' > "$OUT/sources.txt"
-"$JAVAC" --release 8 -nowarn -encoding UTF-8 \
+run_javac --release 8 -nowarn -encoding UTF-8 \
     -cp "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt" 2>&1 |
     grep -v -e '^Note:' -e 'UnsupportedAppUsage' -e '^Picked up' || true
 ls "$OUT/classes/org/qemu/x86android/MainActivity.class" >/dev/null 2>&1 || die "javac failed"
@@ -235,7 +240,7 @@ KEYSTORE=${KEYSTORE:-$HOME/.android/debug.keystore}
 if [ ! -f "$KEYSTORE" ]; then
     info "creating debug keystore $KEYSTORE"
     mkdir -p "$(dirname "$KEYSTORE")"
-    "$KEYTOOL" -genkeypair -keystore "$KEYSTORE" -storetype PKCS12 \
+    run_keytool -genkeypair -keystore "$KEYSTORE" -storetype PKCS12 \
         -storepass android -keypass android \
         -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
         -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1 ||
