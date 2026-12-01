@@ -182,7 +182,7 @@ mkdir -p "$QBUILD"
         --disable-werror \
         --disable-pie \
         --extra-cflags="-fPIE" \
-        --extra-ldflags="-pie -llog"
+        --extra-ldflags="-pie -llog -Wl,-z,max-page-size=16384"
     ninja -j "$JOBS" qemu-system-x86_64 qemu-img
 )
 

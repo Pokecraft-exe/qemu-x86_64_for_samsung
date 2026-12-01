@@ -11,8 +11,8 @@ android {
         // API 29+: executables must live in the app's native library dir.
         minSdk 29
         targetSdk 34
-        versionCode 1
-        versionName '0.1'
+        versionCode 2
+        versionName '0.2'
         ndk {
             // Must match the ABI(s) built by build-qemu-android.sh
             abiFilters 'arm64-v8a'

@@ -14,6 +14,7 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -21,9 +22,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * Runs the natively compiled QEMU executables shipped in the APK.
  *
- * <p>The executables are packaged as {@code libqemu-system-x86_64.so} and
- * {@code libqemu-img.so} under {@code jniLibs/<abi>/}. With legacy (extracted)
- * native library packaging, Android installs them into
+ * <p>The executables are packaged as {@code lib/arm64-v8a/libqemu-system-x86_64.so}
+ * and {@code libqemu-img.so}. Android extracts them on install into
  * {@link android.content.pm.ApplicationInfo#nativeLibraryDir}, which is the
  * only app-owned location from which exec() is allowed on API 29+.
  */
@@ -40,6 +40,7 @@ public final class QemuLauncher {
     private final Context context;
     private Process vmProcess;
     private Writer monitor;
+    private boolean paused;
 
     public QemuLauncher(Context context) {
         this.context = context.getApplicationContext();
@@ -61,22 +62,16 @@ public final class QemuLauncher {
         return new File(context.getFilesDir(), FIRMWARE_ASSET_DIR);
     }
 
-    /** Default location for VM disk images. */
-    public File imagesDir() {
-        File d = new File(context.getFilesDir(), "images");
-        //noinspection ResultOfMethodCallIgnored
-        d.mkdirs();
-        return d;
+    /** Unix socket on which QEMU serves the display to {@link DisplayView}. */
+    public File vncSocket() {
+        return new File(context.getFilesDir(), "display.sock");
     }
 
     // ------------------------------------------------------------------
     // Firmware
     // ------------------------------------------------------------------
 
-    /**
-     * Copies the BIOS / option ROM files from the APK assets to internal
-     * storage so QEMU can open them by path. Cheap if already done.
-     */
+    /** Copies BIOS / option ROMs / keymaps from the APK to internal storage. */
     public void installFirmware() throws IOException {
         copyAssetDir(context.getAssets(), FIRMWARE_ASSET_DIR, firmwareDir());
     }
@@ -85,7 +80,6 @@ public final class QemuLauncher {
             throws IOException {
         String[] children = am.list(assetPath);
         if (children == null || children.length == 0) {
-            // A file (or an empty directory, which we skip).
             if (dest.exists()) {
                 return;
             }
@@ -112,37 +106,61 @@ public final class QemuLauncher {
     }
 
     // ------------------------------------------------------------------
-    // qemu-img
+    // qemu-img tools
     // ------------------------------------------------------------------
 
     /**
-     * Creates a new qcow2 image with {@code qemu-img create -f qcow2}.
-     *
-     * @param image destination file (must not exist)
-     * @param size  size in qemu-img syntax, e.g. "16G" or "512M"
-     * @return qemu-img's combined output
+     * Creates a new qcow2 image ({@code qemu-img create -f qcow2}).
+     * An existing empty file (e.g. made by the system file picker) is replaced.
      */
     public String createQcow2(File image, String size) throws IOException, InterruptedException {
-        if (image.exists()) {
+        checkSize(size);
+        if (image.exists() && image.length() > 0) {
             throw new IOException(image + " already exists");
         }
-        if (!size.matches("[0-9]+[KMGT]?")) {
-            throw new IllegalArgumentException("bad size: " + size);
+        File parent = image.getParentFile();
+        if (parent != null) {
+            //noinspection ResultOfMethodCallIgnored
+            parent.mkdirs();
         }
-        return runTool(imgBinary(), "create", "-f", "qcow2", image.getAbsolutePath(), size);
+        return runTool("create", "-f", "qcow2", image.getAbsolutePath(), size);
     }
 
-    /** Runs {@code qemu-img info} on an image. */
+    /** {@code qemu-img info}. */
     public String imageInfo(File image) throws IOException, InterruptedException {
-        return runTool(imgBinary(), "info", image.getAbsolutePath());
+        return runTool("info", image.getAbsolutePath());
     }
 
-    private String runTool(File exe, String... args) throws IOException, InterruptedException {
-        List<String> cmd = new ArrayList<>();
-        cmd.add(exe.getAbsolutePath());
-        for (String s : args) {
-            cmd.add(s);
+    /** {@code qemu-img resize}; size may be absolute ("40G") or relative ("+10G"). */
+    public String resizeImage(File image, String size) throws IOException, InterruptedException {
+        String s = size.startsWith("+") || size.startsWith("-") ? size.substring(1) : size;
+        checkSize(s);
+        return runTool("resize", "-f", "qcow2", image.getAbsolutePath(), size);
+    }
+
+    /** Converts any image QEMU understands (raw, vmdk, vdi, vhdx...) to qcow2. */
+    public String convertToQcow2(File src, File dst) throws IOException, InterruptedException {
+        if (dst.exists() && dst.length() > 0) {
+            throw new IOException(dst + " already exists");
         }
+        return runTool("convert", "-p", "-O", "qcow2", src.getAbsolutePath(), dst.getAbsolutePath());
+    }
+
+    /** {@code qemu-img check}. */
+    public String checkImage(File image) throws IOException, InterruptedException {
+        return runTool("check", image.getAbsolutePath());
+    }
+
+    private static void checkSize(String size) {
+        if (!size.matches("[0-9]+[KMGT]?")) {
+            throw new IllegalArgumentException("bad size: " + size + " (use e.g. 512M or 32G)");
+        }
+    }
+
+    private String runTool(String... args) throws IOException, InterruptedException {
+        List<String> cmd = new ArrayList<>();
+        cmd.add(imgBinary().getAbsolutePath());
+        cmd.addAll(Arrays.asList(args));
         ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
         setupEnv(pb.environment());
         Process p = pb.start();
@@ -156,7 +174,7 @@ public final class QemuLauncher {
         }
         int rc = p.waitFor();
         if (rc != 0) {
-            throw new IOException(exe.getName() + " exited with " + rc + ":\n" + out);
+            throw new IOException("qemu-img exited with " + rc + ":\n" + out);
         }
         return out.toString();
     }
@@ -169,6 +187,10 @@ public final class QemuLauncher {
         return vmProcess != null && vmProcess.isAlive();
     }
 
+    public synchronized boolean isPaused() {
+        return isRunning() && paused;
+    }
+
     /** Full command line that {@link #start} will execute. */
     public List<String> commandLine(VmConfig cfg) {
         List<String> cmd = new ArrayList<>();
@@ -178,16 +200,23 @@ public final class QemuLauncher {
     }
 
     /**
-     * Starts the VM. Output (including the HMP monitor) is streamed to
-     * {@code log} from a background thread; {@code onExit} runs when QEMU
-     * terminates.
+     * Starts the VM. Output (including the monitor) is streamed to
+     * {@code log}; {@code onExit} runs when QEMU terminates.
      */
     public synchronized void start(VmConfig cfg, LogListener log, Runnable onExit)
             throws IOException {
         if (isRunning()) {
             throw new IllegalStateException("VM already running");
         }
+        if (!systemBinary().exists()) {
+            throw new IOException("QEMU binary missing: " + systemBinary());
+        }
         installFirmware();
+        File sock = vncSocket();
+        //noinspection ResultOfMethodCallIgnored
+        sock.delete();
+        cfg.vncSocket = sock.getAbsolutePath();
+
         List<String> cmd = commandLine(cfg);
         log.onLine("$ " + String.join(" ", cmd));
 
@@ -196,12 +225,12 @@ public final class QemuLauncher {
         pb.directory(context.getFilesDir());
         final Process p = pb.start();
         vmProcess = p;
+        paused = false;
         monitor = new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8);
 
         Thread reader = new Thread(() -> {
             try (InputStream in = p.getInputStream()) {
-                // The monitor prompt "(qemu) " has no trailing newline, so
-                // read raw bytes instead of whole lines.
+                // The monitor prompt "(qemu) " has no newline: read raw bytes.
                 StringBuilder sb = new StringBuilder();
                 byte[] buf = new byte[4096];
                 int n;
@@ -209,16 +238,12 @@ public final class QemuLauncher {
                     sb.append(stripAnsi(new String(buf, 0, n, StandardCharsets.UTF_8)));
                     int nl;
                     while ((nl = sb.indexOf("\n")) >= 0) {
-                        log.onLine(sb.substring(0, nl));
+                        emit(log, sb.substring(0, nl));
                         sb.delete(0, nl + 1);
-                    }
-                    if (sb.toString().endsWith("(qemu) ")) {
-                        log.onLine(sb.toString());
-                        sb.setLength(0);
                     }
                 }
                 if (sb.length() > 0) {
-                    log.onLine(sb.toString());
+                    emit(log, sb.toString());
                 }
             } catch (IOException ignored) {
                 // stream closed
@@ -244,6 +269,16 @@ public final class QemuLauncher {
         reader.start();
     }
 
+    private static void emit(LogListener log, String line) {
+        // Drop the monitor's echo of our own commands (it redraws the line
+        // for every character typed).
+        String t = line.replace("\r", "").trim();
+        if (t.isEmpty() || t.startsWith("(qemu)")) {
+            return;
+        }
+        log.onLine(t);
+    }
+
     /** Sends a human-monitor command, e.g. "system_powerdown" or "info status". */
     public synchronized void sendMonitorCommand(String command) throws IOException {
         if (!isRunning() || monitor == null) {
@@ -253,15 +288,30 @@ public final class QemuLauncher {
         monitor.flush();
     }
 
-    /** Asks the guest to shut down via ACPI. */
+    /** ACPI power button. */
     public void powerDown() throws IOException {
         sendMonitorCommand("system_powerdown");
     }
 
-    /**
-     * Stops QEMU: first "quit" on the monitor, then SIGTERM, then SIGKILL.
-     * Blocks for up to ~5 seconds.
-     */
+    public void reset() throws IOException {
+        sendMonitorCommand("system_reset");
+    }
+
+    public synchronized void setPaused(boolean pause) throws IOException {
+        sendMonitorCommand(pause ? "stop" : "cont");
+        paused = pause;
+    }
+
+    /** Inserts an ISO into the running VM's CD drive. */
+    public void changeCd(String isoPath) throws IOException {
+        sendMonitorCommand("change cd0 " + hmpQuote(isoPath) + " raw read-only");
+    }
+
+    public void ejectCd() throws IOException {
+        sendMonitorCommand("eject -f cd0");
+    }
+
+    /** Stops QEMU: "quit" on the monitor, then SIGTERM, then SIGKILL. Blocks. */
     public void stop() {
         Process p;
         synchronized (this) {
@@ -291,10 +341,13 @@ public final class QemuLauncher {
 
     private void setupEnv(Map<String, String> env) {
         // Android has no /tmp; glib and QEMU use TMPDIR for temp files.
-        String cache = context.getCacheDir().getAbsolutePath();
-        env.put("TMPDIR", cache);
+        env.put("TMPDIR", context.getCacheDir().getAbsolutePath());
         env.put("HOME", context.getFilesDir().getAbsolutePath());
         env.put("LD_LIBRARY_PATH", context.getApplicationInfo().nativeLibraryDir);
+    }
+
+    private static String hmpQuote(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     private static String stripAnsi(String s) {
