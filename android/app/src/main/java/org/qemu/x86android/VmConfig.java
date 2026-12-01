@@ -14,6 +14,11 @@ public class VmConfig implements Serializable {
     public int cpus = 2;
     /** Machine type, "q35" or "pc". */
     public String machine = "q35";
+    /**
+     * ACPI tables for the guest. Off for Windows XP / 2003 x64, which stop
+     * with 0xA5 "BIOS not fully ACPI compliant" on current QEMU tables.
+     */
+    public boolean acpi = true;
     /** CPU model. "max" exposes everything TCG can emulate. */
     public String cpuModel = "max";
     /** Absolute path to a qcow2 disk image, or null. */
@@ -50,7 +55,7 @@ public class VmConfig implements Serializable {
     public List<String> toArgs(String firmwareDir) {
         List<String> a = new ArrayList<>();
         add(a, "-L", firmwareDir);
-        add(a, "-machine", machine);
+        add(a, "-machine", acpi ? machine : machine + ",acpi=off");
         // No KVM for an x86 guest on an arm64 phone: TCG JIT with a large
         // translation cache.
         if ("single".equals(jitMode)) {

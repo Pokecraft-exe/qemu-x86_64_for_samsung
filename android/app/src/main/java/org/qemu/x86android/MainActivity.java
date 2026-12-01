@@ -385,8 +385,9 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                 i -> prefs.setDisplay(i == 1 ? "std" : i == 2 ? "cirrus" : "virtio")));
 
         header("Settings (next start)");
-        item("Preset: Windows XP / old systems", "pc machine, IDE disk, Cirrus display",
+        item("Preset: Windows XP / old systems", "pc machine, IDE disk, Cirrus display, ACPI off",
                 () -> {
+                    prefs.setAcpi(false);
                     prefs.setMachine("pc");
                     prefs.setDiskInterface("ide");
                     prefs.setDisplay("cirrus");
@@ -394,6 +395,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                 });
         item("Preset: modern systems", "q35, IDE/SATA disk, virtio-vga (rotation)",
                 () -> {
+                    prefs.setAcpi(true);
                     prefs.setMachine("q35");
                     prefs.setDiskInterface("ide");
                     prefs.setDisplay("virtio");
@@ -414,6 +416,12 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                                 "VirtIO block (faster, needs virtio drivers)"},
                         "virtio".equals(prefs.diskInterface()) ? 1 : 0,
                         i -> prefs.setDiskInterface(i == 1 ? "virtio" : "ide")));
+        item("ACPI", prefs.acpi() ? "On" : "Off (Windows XP / 2003 x64: avoids STOP 0xA5)",
+                () -> {
+                    prefs.setAcpi(!prefs.acpi());
+                    refreshMenu();
+                    openDrawerSilently();
+                });
         item("Network", prefs.network() ? "On (NAT, e1000)" : "Off", () -> {
             prefs.setNetwork(!prefs.network());
             refreshMenu();

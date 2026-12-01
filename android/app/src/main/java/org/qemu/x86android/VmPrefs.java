@@ -96,6 +96,14 @@ final class VmPrefs {
         p.edit().putFloat("scale", v).apply();
     }
 
+    boolean acpi() {
+        return p.getBoolean("acpi", true);
+    }
+
+    void setAcpi(boolean v) {
+        p.edit().putBoolean("acpi", v).apply();
+    }
+
     String jitMode() {
         return p.getString("jit", "default");
     }
@@ -133,6 +141,7 @@ final class VmPrefs {
         c.network = network();
         c.extraArgs = extraArgs();
         c.jitMode = jitMode();
+        c.acpi = acpi();
         c.displayWidth = displayW;
         c.displayHeight = displayH;
         return c;
