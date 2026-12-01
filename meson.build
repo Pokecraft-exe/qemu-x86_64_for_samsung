@@ -1380,7 +1380,7 @@ spice_headers = spice.partial_dependency(compile_args: true, includes: true)
 rt = not_found
 if host_os != 'windows'
   have_shm_open = cc.has_function('shm_open')
-  if not have_shm_open
+  if not have_shm_open and cc.get_define('__ANDROID__') == ''
     rt = cc.find_library('rt', required: true)
   endif
 endif
@@ -3636,15 +3636,12 @@ if have_system
     'hw/9pfs',
     'hw/acpi',
     'hw/adc',
-    'hw/alpha',
-    'hw/arm',
     'hw/audio',
     'hw/block',
     'hw/char',
     'hw/display',
     'hw/dma',
     'hw/fsi',
-    'hw/hexagon',
     'hw/hyperv',
     'hw/i2c',
     'hw/i3c',
@@ -3656,7 +3653,6 @@ if have_system
     'hw/intc',
     'hw/isa',
     'hw/mem',
-    'hw/mips',
     'hw/misc',
     'hw/misc/macio',
     'hw/net',
@@ -3667,16 +3663,10 @@ if have_system
     'hw/nvram',
     'hw/pci',
     'hw/pci-host',
-    'hw/ppc',
     'hw/rtc',
-    'hw/riscv',
-    'hw/s390x',
     'hw/scsi',
     'hw/sd',
     'hw/sensor',
-    'hw/sh4',
-    'hw/sparc',
-    'hw/sparc64',
     'hw/ssi',
     'hw/timer',
     'hw/tpm',
@@ -3686,7 +3676,6 @@ if have_system
     'hw/vfio',
     'hw/vfio-user',
     'hw/virtio',
-    'hw/vmapple',
     'hw/watchdog',
     'hw/xen',
     'hw/gpio',
@@ -3702,21 +3691,9 @@ if have_system or have_user
   trace_events_subdirs += [
     'accel/tcg',
     'hw/core',
-    'target/arm',
-    'target/arm/hvf',
-    'target/arm/tcg',
-    'target/hexagon',
-    'target/hppa',
     'target/i386',
     'target/i386/kvm',
     'target/i386/whpx',
-    'target/loongarch',
-    'target/mips/tcg',
-    'target/ppc',
-    'target/riscv',
-    'target/s390x',
-    'target/s390x/kvm',
-    'target/sparc',
   ]
 endif
 

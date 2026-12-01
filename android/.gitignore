@@ -1,0 +1,7 @@
+.gradle/
+build/
+build-apk/
+local.properties
+app/build/
+# Copied from ../pc-bios by the build scripts
+app/src/main/assets/pc-bios/

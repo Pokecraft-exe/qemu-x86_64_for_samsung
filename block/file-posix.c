@@ -428,7 +428,8 @@ static void raw_probe_alignment(BlockDriverState *bs, int fd, Error **errp)
     bs->bl.request_alignment = 0;
     s->buf_align = 0;
 
-#if defined(__linux__) && defined(STATX_DIOALIGN)
+#if defined(__linux__) && defined(STATX_DIOALIGN) && \
+    (!defined(__ANDROID__) || __ANDROID_API__ >= 30)
     struct statx stx;
 
     /*

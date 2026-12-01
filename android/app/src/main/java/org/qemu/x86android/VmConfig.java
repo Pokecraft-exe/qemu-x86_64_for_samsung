@@ -1,0 +1,113 @@
+package org.qemu.x86android;
+
+import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Settings for one x86_64 virtual machine. Independent of Android APIs. */
+public class VmConfig implements Serializable {
+    private static final long serialVersionUID = 2L;
+
+    /** Guest RAM in MiB. */
+    public int memoryMb = 1024;
+    /** Number of virtual CPUs (TCG runs them on separate host threads). */
+    public int cpus = 2;
+    /** Machine type, "q35" or "pc". */
+    public String machine = "q35";
+    /** CPU model. "max" exposes everything TCG can emulate. */
+    public String cpuModel = "max";
+    /** Absolute path to a qcow2 disk image, or null. */
+    public String diskPath;
+    /** "ide" (IDE/SATA, works without drivers) or "virtio" (faster). */
+    public String diskInterface = "ide";
+    /** Absolute path to an ISO image, or null (empty CD drive). */
+    public String isoPath;
+    /** Boot from the CD first. */
+    public boolean bootFromCd = true;
+    /**
+     * Display adapter: "virtio" (virtio-vga: follows phone size/rotation at
+     * runtime with a guest driver) or "std" (standard VGA, size set at boot).
+     */
+    public String display = "virtio";
+    /** Initial guest display size (taken from the phone screen). */
+    public int displayWidth = 1024;
+    public int displayHeight = 768;
+    /** Unix socket the app's display connects to. */
+    public String vncSocket;
+    /** Enable user-mode (slirp) networking with an e1000 NIC. */
+    public boolean network = true;
+    /** Extra raw QEMU arguments, whitespace separated. */
+    public String extraArgs = "";
+
+    /** Builds the QEMU argument list (without the executable itself). */
+    public List<String> toArgs(String firmwareDir) {
+        List<String> a = new ArrayList<>();
+        add(a, "-L", firmwareDir);
+        add(a, "-machine", machine);
+        // No KVM for an x86 guest on an arm64 phone: TCG JIT with a large
+        // translation cache.
+        add(a, "-accel", "tcg,thread=multi,tb-size=256");
+        add(a, "-cpu", cpuModel);
+        add(a, "-smp", Integer.toString(cpus));
+        add(a, "-m", Integer.toString(memoryMb));
+
+        if (diskPath != null) {
+            if ("virtio".equals(diskInterface)) {
+                add(a, "-drive", "file=" + escape(diskPath)
+                        + ",format=qcow2,if=virtio,cache=writeback,id=hd0");
+            } else {
+                add(a, "-drive", "file=" + escape(diskPath)
+                        + ",format=qcow2,if=ide,index=0,media=disk,cache=writeback,id=hd0");
+            }
+        }
+        // Always create the CD drive so an ISO can be inserted/ejected later
+        // with the monitor ("change cd0 <file>", "eject -f cd0").
+        add(a, "-drive", "if=ide,index=2,media=cdrom,id=cd0"
+                + (isoPath != null ? ",readonly=on,file=" + escape(isoPath) : ""));
+        add(a, "-boot", (bootFromCd && isoPath != null) ? "order=dc,menu=on" : "order=cd,menu=on");
+
+        if (network) {
+            add(a, "-netdev", "user,id=net0");
+            add(a, "-device", "e1000,netdev=net0");
+        } else {
+            add(a, "-nic", "none");
+        }
+
+        int w = Math.max(320, displayWidth);
+        int h = Math.max(240, displayHeight);
+        add(a, "-vga", "none");
+        if ("std".equals(display)) {
+            add(a, "-device", "VGA,edid=on,xres=" + w + ",yres=" + h);
+        } else {
+            add(a, "-device", "virtio-vga,edid=on,xres=" + w + ",yres=" + h);
+        }
+        add(a, "-device", "qemu-xhci,id=xhci");
+        add(a, "-device", "usb-tablet,bus=xhci.0");
+
+        add(a, "-display", "none");
+        if (vncSocket != null) {
+            add(a, "-vnc", "unix:" + vncSocket);
+        }
+        // Human monitor on stdin/stdout so the app can send commands.
+        add(a, "-monitor", "stdio");
+        add(a, "-serial", "none");
+        add(a, "-parallel", "none");
+
+        for (String s : extraArgs.trim().split("\\s+")) {
+            if (!s.isEmpty()) {
+                a.add(s);
+            }
+        }
+        return a;
+    }
+
+    private static void add(List<String> a, String opt, String val) {
+        a.add(opt);
+        a.add(val);
+    }
+
+    /** QEMU option values use ',' as separator; a literal comma is ",,". */
+    static String escape(String path) {
+        return path.replace(",", ",,");
+    }
+}

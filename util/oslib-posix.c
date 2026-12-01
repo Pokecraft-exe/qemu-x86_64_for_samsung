@@ -60,6 +60,7 @@
 
 #include "qemu/memalign.h"
 #include "qemu/mmap-alloc.h"
+#include "qemu/memfd.h"
 
 #define MAX_MEM_PREALLOC_THREAD_COUNT 32
 
@@ -989,6 +990,12 @@ int qemu_shm_alloc(size_t size, Error **errp)
     static int sequence;
     mode_t mode;
 
+#ifdef __ANDROID__
+    /* Bionic has no POSIX shared memory; use an anonymous memfd instead. */
+    (void)shm_name; (void)fd; (void)oflag; (void)cur_sequence;
+    (void)sequence; (void)mode;
+    return qemu_memfd_create("qemu-shm", size, false, 0, 0, errp);
+#else
     cur_sequence = qatomic_fetch_inc(&sequence);
 
     /*
@@ -1032,4 +1039,5 @@ int qemu_shm_alloc(size_t size, Error **errp)
     }
 
     return fd;
+#endif
 }
