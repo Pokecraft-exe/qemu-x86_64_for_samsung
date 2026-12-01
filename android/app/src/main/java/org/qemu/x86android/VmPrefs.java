@@ -104,6 +104,14 @@ final class VmPrefs {
         p.edit().putBoolean("acpi", v).apply();
     }
 
+    boolean xpAcpiCompat() {
+        return p.getBoolean("xpacpi", false);
+    }
+
+    void setXpAcpiCompat(boolean v) {
+        p.edit().putBoolean("xpacpi", v).apply();
+    }
+
     String jitMode() {
         return p.getString("jit", "default");
     }
@@ -142,6 +150,7 @@ final class VmPrefs {
         c.extraArgs = extraArgs();
         c.jitMode = jitMode();
         c.acpi = acpi();
+        c.xpAcpiCompat = xpAcpiCompat();
         c.displayWidth = displayW;
         c.displayHeight = displayH;
         return c;

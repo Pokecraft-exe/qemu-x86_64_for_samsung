@@ -19,6 +19,14 @@ public class VmConfig implements Serializable {
      * with 0xA5 "BIOS not fully ACPI compliant" on current QEMU tables.
      */
     public boolean acpi = true;
+    /**
+     * ACPI compatible with Windows XP / Server 2003 (x64 included): don't
+     * reserve a 64-bit PCI MMIO window. Current QEMU describes that window
+     * in the ACPI tables with a QWord descriptor above 4 GiB, which those
+     * Windows versions reject with STOP 0xA5 (0x14, ..., 0x8A, ...).
+     * Same as QEMU <= 2.10 (x-pci-hole64-fix=off).
+     */
+    public boolean xpAcpiCompat = false;
     /** CPU model. "max" exposes everything TCG can emulate. */
     public String cpuModel = "max";
     /** Absolute path to a qcow2 disk image, or null. */
@@ -64,6 +72,10 @@ public class VmConfig implements Serializable {
             add(a, "-accel", "tcg,thread=multi,split-wx=on,tb-size=256");
         } else {
             add(a, "-accel", "tcg,thread=multi,tb-size=256");
+        }
+        if (xpAcpiCompat) {
+            add(a, "-global", ("q35".equals(machine) ? "q35-pcihost" : "i440FX-pcihost")
+                    + ".x-pci-hole64-fix=off");
         }
         add(a, "-cpu", cpuModel);
         add(a, "-smp", Integer.toString(cpus));

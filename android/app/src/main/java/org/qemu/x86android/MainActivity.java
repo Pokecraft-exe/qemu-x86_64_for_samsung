@@ -385,9 +385,11 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                 i -> prefs.setDisplay(i == 1 ? "std" : i == 2 ? "cirrus" : "virtio")));
 
         header("Settings (next start)");
-        item("Preset: Windows XP / old systems", "pc machine, IDE disk, Cirrus display, ACPI off",
+        item("Preset: Windows XP / old systems",
+                "pc machine, IDE disk, Cirrus display, XP-compatible ACPI",
                 () -> {
-                    prefs.setAcpi(false);
+                    prefs.setAcpi(true);
+                    prefs.setXpAcpiCompat(true);
                     prefs.setMachine("pc");
                     prefs.setDiskInterface("ide");
                     prefs.setDisplay("cirrus");
@@ -396,6 +398,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         item("Preset: modern systems", "q35, IDE/SATA disk, virtio-vga (rotation)",
                 () -> {
                     prefs.setAcpi(true);
+                    prefs.setXpAcpiCompat(false);
                     prefs.setMachine("q35");
                     prefs.setDiskInterface("ide");
                     prefs.setDisplay("virtio");
@@ -416,7 +419,14 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                                 "VirtIO block (faster, needs virtio drivers)"},
                         "virtio".equals(prefs.diskInterface()) ? 1 : 0,
                         i -> prefs.setDiskInterface(i == 1 ? "virtio" : "ide")));
-        item("ACPI", prefs.acpi() ? "On" : "Off (Windows XP / 2003 x64: avoids STOP 0xA5)",
+        item("ACPI compatibility for Windows XP / 2003", prefs.xpAcpiCompat()
+                        ? "On (no 64-bit PCI window: avoids STOP 0xA5)" : "Off",
+                () -> {
+                    prefs.setXpAcpiCompat(!prefs.xpAcpiCompat());
+                    refreshMenu();
+                    openDrawerSilently();
+                });
+        item("ACPI", prefs.acpi() ? "On" : "Off (no ACPI tables; 64-bit Windows needs ACPI)",
                 () -> {
                     prefs.setAcpi(!prefs.acpi());
                     refreshMenu();
