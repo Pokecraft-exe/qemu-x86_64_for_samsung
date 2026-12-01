@@ -937,13 +937,16 @@ size_t tcg_code_capacity(void)
 #include <dlfcn.h>
 #include <ucontext.h>
 
+/* Weak: absent in static builds, where module lookup is skipped. */
+#pragma weak dladdr
+
 static void android_fatal_signal(int sig, siginfo_t *si, void *ctx)
 {
     ucontext_t *uc = ctx;
     uintptr_t pc = uc->uc_mcontext.pc;
     bool jit = in_code_gen_buffer((void *)pc);
     Dl_info di = { 0 };
-    bool known = !jit && dladdr((void *)pc, &di) && di.dli_fname;
+    bool known = !jit && dladdr != NULL && dladdr((void *)pc, &di) && di.dli_fname;
     uint32_t insn = (jit || known) ? *(volatile uint32_t *)pc : 0;
     char buf[640];
     int n;

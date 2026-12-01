@@ -1227,9 +1227,9 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24), dp(8), dp(24), 0);
         TextView reason = new TextView(this);
-        reason.setText(r.describe() + (r.exitCode == 128 + 4
-                ? "\n\nTry Settings \u2192 JIT mode \u2192 Single-threaded, and send the "
-                + "log (the lines starting with \"qemu: fatal signal\")."
+        reason.setText(r.describe() + (r.isCrash()
+                ? "\n\nPlease copy the log and report it: the lines starting with "
+                + "\"qemu: fatal signal\" show where it crashed."
                 : ""));
         reason.setTypeface(Typeface.DEFAULT_BOLD);
         reason.setPadding(0, 0, 0, dp(8));
