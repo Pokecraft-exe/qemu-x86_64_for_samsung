@@ -1,22 +1,37 @@
-source alpha/Kconfig
-source arm/Kconfig
-source avr/Kconfig
-source hppa/Kconfig
 source i386/Kconfig
-source loongarch/Kconfig
-source m68k/Kconfig
-source microblaze/Kconfig
-source mips/Kconfig
-source or1k/Kconfig
-source ppc/Kconfig
-source riscv/Kconfig
-source rx/Kconfig
-source s390x/Kconfig
-source sh4/Kconfig
-source sparc/Kconfig
-source tricore/Kconfig
-source xtensa/Kconfig
-source hexagon/Kconfig
 
 config TARGET_BIG_ENDIAN
     bool
+
+# Symbols of removed (non-x86) targets that are still referenced by shared
+# device Kconfig files. They are never selected in this x86_64-only tree.
+config AARCH64
+    bool
+
+config ARM
+    bool
+
+config ARM_VIRT
+    bool
+
+config ASPEED_SOC
+    bool
+
+config HPPA
+    bool
+
+config LOONGARCH64
+    bool
+
+config MIPS
+    bool
+
+config PSERIES
+    bool
+
+config RISCV64
+    bool
+
+config S390_CCW_VIRTIO
+    bool
+
