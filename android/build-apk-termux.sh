@@ -6,26 +6,29 @@
 #   cd qemu-x86_64_for_samsung/android
 #   bash build-apk-termux.sh            # installs missing Termux packages
 #
-# Steps: aapt2 (manifest + assets) -> javac -> d8 (dex) -> zip (dex + native
-# executables) -> sign + align (apksig).
+# Steps: aapt2 (manifest + assets) -> classes.dex -> tools/apk_sign.py
+# (add dex + native executables, align, APK Signature Scheme v2 via openssl).
 #
-# Everything Java-based runs on OpenJDK. Termux's "d8", "apksigner" and some
-# "javac" wrappers run on Android's own runtime (dalvikvm), which fails on
-# Android 15+ ("Native registration unable to find class ...ProtoLogNative").
-# d8 (r8.jar) and apksig.jar are fetched once from Google's Maven repository
-# (Apache 2.0 licensed).
+# No Java is required. On some Android 15+ phones every Java program started
+# from Termux (OpenJDK javac, d8, apksigner, ...) aborts inside the Android
+# runtime ("Native registration unable to find class ...ProtoLogNative").
+# So:
+#   * if a working JDK is present, the Java sources are compiled on the phone
+#     (javac + d8 from Google's r8.jar);
+#   * otherwise the prebuilt prebuilt/classes.dex (built from the same
+#     sources) is used.
 #
 # Environment overrides:
-#   ANDROID_JAR   path to an android.jar of API 34 (otherwise downloaded once)
-#   JAVA_HOME     JDK to use (default: Termux's openjdk-17/21)
-#   AAPT2         aapt2 command
-#   KEYSTORE      signing keystore (default ~/.android/debug.keystore,
-#                 created on first run; keep it to be able to update the app)
+#   ANDROID_JAR      android.jar of API 34 (otherwise downloaded once)
+#   AAPT2            aapt2 command
+#   USE_PREBUILT_DEX=1   never try to compile the Java code
+#   SIGN_KEY / SIGN_CERT  signing key + certificate (PEM). Default
+#                    ~/.android/qemu-apk-key.pem / -cert.pem, created on the
+#                    first run: keep them to be able to update the app.
 #   ACCEPT_ANDROID_SDK_LICENSE=1   don't ask before downloading android.jar
 #
-# The QEMU executables themselves are prebuilt in
-# app/src/main/jniLibs/arm64-v8a/ (rebuild them on a PC with
-# build-qemu-android.sh and the Android NDK).
+# The QEMU executables are prebuilt in app/src/main/jniLibs/arm64-v8a/
+# (rebuild them on a PC with build-qemu-android.sh and the Android NDK).
 #
 # Local experiment only: not intended for upstream QEMU submission.
 
@@ -44,9 +47,10 @@ ABI=arm64-v8a
 APK_NAME=QEMU-x86_64.apk
 MAVEN=https://dl.google.com/android/maven2
 R8_VERSION=8.13.25
-APKSIG_VERSION=8.7.3
+PREBUILT_DEX="$HERE/prebuilt/classes.dex"
 
 info() { printf '\033[1;34m>>> %s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33mwarning: %s\033[0m\n' "$*" >&2; }
 die() { printf '\033[1;31merror: %s\033[0m\n' "$*" >&2; exit 1; }
 
 IS_TERMUX=0
@@ -55,7 +59,7 @@ if [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == *com.termux* ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 1. Tools
+# 1. Tools (all native: aapt2, python, openssl)
 # ---------------------------------------------------------------------------
 termux_install() {
     [ "$IS_TERMUX" = 1 ] || return 1
@@ -73,72 +77,24 @@ ensure_cmd() {   # ensure_cmd COMMAND PACKAGE...
     die "'$cmd' not found. On Termux: pkg install $1"
 }
 
-# A real JDK: a working "java" that has the compiler module. The javac and
-# keytool launchers are not used: on some Android 15+ setups they abort with
-# "Native registration unable to find class ...ProtoLogNative", so the
-# compiler and keytool are started through "java -m" instead.
-is_jdk() {
-    [ -x "$1/bin/java" ] && "$1/bin/java" --list-modules 2>/dev/null | grep -q '^jdk.compiler@'
-}
-
-find_jdk() {
-    if [ -n "${JAVA_HOME:-}" ] && is_jdk "$JAVA_HOME"; then
-        echo "$JAVA_HOME"; return 0
-    fi
-    local d
-    for d in "${PREFIX:-/usr}"/lib/jvm/java-21-openjdk* "${PREFIX:-/usr}"/lib/jvm/java-17-openjdk* \
-             "${PREFIX:-/usr}"/lib/jvm/* /usr/lib/jvm/*; do
-        if is_jdk "$d"; then
-            echo "$d"; return 0
-        fi
-    done
-    return 1
-}
-
 if [ "$IS_TERMUX" = 1 ]; then
     pkg update -y >/dev/null 2>&1 || true
 fi
-
-JDK=$(find_jdk) || { termux_install openjdk-21 || termux_install openjdk-17 || true; JDK=$(find_jdk); } ||
-    die "no working OpenJDK found. On Termux: pkg install openjdk-21"
-JAVA="$JDK/bin/java"
-run_javac() { "$JAVA" -m jdk.compiler/com.sun.tools.javac.Main "$@"; }
-run_keytool() { "$JAVA" -m java.base/sun.security.tools.keytool.Main "$@"; }
-info "using JDK $JDK ($("$JAVA" -version 2>&1 | grep -v '^Picked up' | head -1))"
-
 AAPT2=${AAPT2:-aapt2}
 [ "$AAPT2" = aapt2 ] && ensure_cmd aapt2 aapt2 aapt
-ensure_cmd zip zip
+ensure_cmd python3 python
+ensure_cmd openssl openssl-tool openssl
 ensure_cmd unzip unzip
 ensure_cmd curl curl
-
-# d8 and apksig from Google's Maven repository, run on OpenJDK
-mkdir -p "$TOOLS"
-fetch_jar() {   # fetch_jar GROUP_PATH ARTIFACT VERSION
-    local f="$TOOLS/$2-$3.jar"
-    if [ ! -s "$f" ]; then
-        info "downloading $2 $3" >&2
-        curl -fsSL -o "$f.tmp" "$MAVEN/$1/$2/$3/$2-$3.jar"
-        mv "$f.tmp" "$f"
-    fi
-    echo "$f"
-}
-R8_JAR=$(fetch_jar com/android/tools r8 "$R8_VERSION")
-APKSIG_JAR=$(fetch_jar com/android/tools/build apksig "$APKSIG_VERSION")
-if [ ! -f "$TOOLS/ApkSign.class" ] || [ "$HERE/tools/ApkSign.java" -nt "$TOOLS/ApkSign.class" ]; then
-    run_javac -nowarn -cp "$APKSIG_JAR" -d "$TOOLS" "$HERE/tools/ApkSign.java" 2>&1 |
-        grep -v -e '^Note:' -e '^Picked up' || true
-    [ -f "$TOOLS/ApkSign.class" ] || die "could not compile tools/ApkSign.java"
-fi
+ensure_cmd sha256sum coreutils
+mkdir -p "$OUT" "$TOOLS"
 
 # ---------------------------------------------------------------------------
-# 2. android.jar (framework API to compile and link against)
+# 2. android.jar (framework API to link and compile against)
 # ---------------------------------------------------------------------------
-mkdir -p "$OUT"
 if [ -z "${ANDROID_JAR:-}" ]; then
     ANDROID_JAR="$OUT/android-$API.jar"
     if [ ! -f "$ANDROID_JAR" ]; then
-        ensure_cmd curl
         echo
         echo "android.jar (Android SDK Platform $API) is needed to build the APK."
         echo "It is downloaded from dl.google.com and is covered by the"
@@ -177,8 +133,8 @@ for f in libqemu-system-x86_64.so libqemu-img.so; do
 done
 
 info "staging firmware"
-rm -rf "$OUT/assets" "$OUT/lib" "$OUT/classes" "$OUT/dex"
-mkdir -p "$OUT/assets/pc-bios" "$OUT/lib/$ABI" "$OUT/classes" "$OUT/dex"
+rm -rf "$OUT/assets" "$OUT/classes" "$OUT/dex"
+mkdir -p "$OUT/assets/pc-bios" "$OUT/classes" "$OUT/dex"
 for f in bios-256k.bin kvmvapic.bin linuxboot_dma.bin multiboot_dma.bin \
          vgabios.bin vgabios-stdvga.bin vgabios-cirrus.bin vgabios-virtio.bin \
          efi-e1000.rom efi-e1000e.rom efi-virtio.rom efi-rtl8139.rom; do
@@ -191,11 +147,9 @@ done
 [ -f "$OUT/assets/pc-bios/bios-256k.bin" ] || die "pc-bios/bios-256k.bin not found"
 if [ -d "$REPO/pc-bios/keymaps" ]; then
     mkdir -p "$OUT/assets/pc-bios/keymaps"
-    # only the compiled keymap files, not the meson build helpers
     find "$REPO/pc-bios/keymaps" -maxdepth 1 -type f ! -name '*.build' ! -name '*.py' \
         -exec cp {} "$OUT/assets/pc-bios/keymaps/" \;
 fi
-cp "$JNI"/libqemu-system-x86_64.so "$JNI"/libqemu-img.so "$OUT/lib/$ABI/"
 
 # ---------------------------------------------------------------------------
 # 4. aapt2: manifest + assets -> base APK
@@ -213,46 +167,79 @@ sed "s|<manifest |<manifest package=\"$PKG\" |" \
     -0 bin -0 rom
 
 # ---------------------------------------------------------------------------
-# 5. javac + d8
+# 5. classes.dex: compile if Java works here, else use the prebuilt one
 # ---------------------------------------------------------------------------
-info "javac"
-find "$HERE/app/src/main/java" -name '*.java' > "$OUT/sources.txt"
-run_javac --release 8 -nowarn -encoding UTF-8 \
-    -cp "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt" 2>&1 |
-    grep -v -e '^Note:' -e 'UnsupportedAppUsage' -e '^Picked up' || true
-ls "$OUT/classes/org/qemu/x86android/MainActivity.class" >/dev/null 2>&1 || die "javac failed"
+sources_hash() {
+    (cd "$HERE" && find app/src/main/java -name '*.java' | LC_ALL=C sort | xargs cat) |
+        sha256sum | cut -d' ' -f1
+}
 
-info "d8"
-find "$OUT/classes" -name '*.class' > "$OUT/classes.txt"
-"$JAVA" -Xmx1g -cp "$R8_JAR" com.android.tools.r8.D8 --release --min-api $MIN_API \
-    --lib "$ANDROID_JAR" --output "$OUT/dex" @"$OUT/classes.txt" 2>&1 | grep -v "^Picked up" || true
-[ -f "$OUT/dex/classes.dex" ] || die "d8 failed"
+find_jdk() {
+    local d
+    for d in "${JAVA_HOME:-/nonexistent}" "${PREFIX:-/usr}"/lib/jvm/* /usr/lib/jvm/*; do
+        [ -x "$d/bin/java" ] && { echo "${d%/}"; return 0; }
+    done
+    return 1
+}
 
-# ---------------------------------------------------------------------------
-# 6. Package, align, sign
-# ---------------------------------------------------------------------------
-info "packaging"
-cp "$OUT/base.apk" "$OUT/unsigned.apk"
-(cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex)
-(cd "$OUT" && zip -q -r "$OUT/unsigned.apk" "lib/$ABI")
-
-KEYSTORE=${KEYSTORE:-$HOME/.android/debug.keystore}
-if [ ! -f "$KEYSTORE" ]; then
-    info "creating debug keystore $KEYSTORE"
-    mkdir -p "$(dirname "$KEYSTORE")"
-    run_keytool -genkeypair -keystore "$KEYSTORE" -storetype PKCS12 \
-        -storepass android -keypass android \
-        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1 ||
-        die "keytool failed"
+DEX=
+if [ "${USE_PREBUILT_DEX:-0}" != 1 ] && JDK=$(find_jdk); then
+    JAVA="$JDK/bin/java"
+    # Start the compiler through "java -m": some javac launchers are broken.
+    if ( "$JAVA" -m jdk.compiler/com.sun.tools.javac.Main -version ) >/dev/null 2>&1; then
+        info "javac ($JDK)"
+        find "$HERE/app/src/main/java" -name '*.java' > "$OUT/sources.txt"
+        if "$JAVA" -m jdk.compiler/com.sun.tools.javac.Main --release 8 -nowarn -encoding UTF-8 \
+                -cp "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt"; then
+            R8_JAR="$TOOLS/r8-$R8_VERSION.jar"
+            if [ ! -s "$R8_JAR" ]; then
+                info "downloading r8 (d8) $R8_VERSION"
+                curl -fsSL -o "$R8_JAR.tmp" "$MAVEN/com/android/tools/r8/$R8_VERSION/r8-$R8_VERSION.jar" &&
+                    mv "$R8_JAR.tmp" "$R8_JAR" || true
+            fi
+            info "d8"
+            find "$OUT/classes" -name '*.class' > "$OUT/classes.txt"
+            if [ -s "$R8_JAR" ] && "$JAVA" -Xmx1g -cp "$R8_JAR" com.android.tools.r8.D8 \
+                    --release --min-api $MIN_API --lib "$ANDROID_JAR" --lib "$JDK" \
+                    --output "$OUT/dex" @"$OUT/classes.txt" &&
+                    [ -f "$OUT/dex/classes.dex" ]; then
+                DEX="$OUT/dex/classes.dex"
+            else
+                warn "d8 failed"
+            fi
+        else
+            warn "javac failed"
+        fi
+    else
+        info "Java does not work in this Termux (Android runtime abort); skipping javac"
+    fi
+fi
+if [ -z "$DEX" ]; then
+    [ -f "$PREBUILT_DEX" ] || die "no working Java and no $PREBUILT_DEX"
+    if [ -f "$PREBUILT_DEX.sources-sha256" ] &&
+            [ "$(cat "$PREBUILT_DEX.sources-sha256")" != "$(sources_hash)" ]; then
+        warn "prebuilt/classes.dex was built from different Java sources than the"
+        warn "ones in app/src/main/java: your local code changes are NOT included."
+    fi
+    info "using prebuilt classes.dex"
+    DEX="$PREBUILT_DEX"
 fi
 
-info "signing (apksig, also aligns)"
-rm -f "$OUT/$APK_NAME"
-"$JAVA" -cp "$APKSIG_JAR:$TOOLS" ApkSign sign "$KEYSTORE" android androiddebugkey $MIN_API \
-    "$OUT/unsigned.apk" "$OUT/$APK_NAME"
-"$JAVA" -cp "$APKSIG_JAR:$TOOLS" ApkSign verify "$OUT/$APK_NAME"
-rm -f "$OUT/unsigned.apk"
+# ---------------------------------------------------------------------------
+# 6. Package, align and sign (python + openssl)
+# ---------------------------------------------------------------------------
+SIGN_KEY=${SIGN_KEY:-$HOME/.android/qemu-apk-key.pem}
+SIGN_CERT=${SIGN_CERT:-$HOME/.android/qemu-apk-cert.pem}
+if [ ! -f "$SIGN_KEY" ] || [ ! -f "$SIGN_CERT" ]; then
+    info "creating signing key $SIGN_KEY"
+    python3 "$HERE/tools/apk_sign.py" keygen "$SIGN_KEY" "$SIGN_CERT"
+fi
+
+info "packaging + signing"
+python3 "$HERE/tools/apk_sign.py" build "$OUT/base.apk" "$OUT/$APK_NAME" \
+    "$SIGN_KEY" "$SIGN_CERT" --dex "$DEX" \
+    --lib "lib/$ABI/libqemu-system-x86_64.so=$JNI/libqemu-system-x86_64.so" \
+    --lib "lib/$ABI/libqemu-img.so=$JNI/libqemu-img.so"
 
 info "built $OUT/$APK_NAME ($(du -h "$OUT/$APK_NAME" | cut -f1))"
 if [ "$IS_TERMUX" = 1 ]; then
