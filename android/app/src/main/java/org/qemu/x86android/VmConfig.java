@@ -26,7 +26,8 @@ public class VmConfig implements Serializable {
     public boolean bootFromCd = true;
     /**
      * Display adapter: "virtio" (virtio-vga: follows phone size/rotation at
-     * runtime with a guest driver) or "std" (standard VGA, size set at boot).
+     * runtime with a guest driver), "std" (standard VGA, size set at boot)
+     * or "cirrus" (Cirrus Logic, for Windows XP and older).
      */
     public String display = "virtio";
     /** Initial guest display size (taken from the phone screen). */
@@ -78,11 +79,16 @@ public class VmConfig implements Serializable {
         add(a, "-vga", "none");
         if ("std".equals(display)) {
             add(a, "-device", "VGA,edid=on,xres=" + w + ",yres=" + h);
+        } else if ("cirrus".equals(display)) {
+            // Windows XP and older have a built-in driver for this card.
+            add(a, "-device", "cirrus-vga");
         } else {
             add(a, "-device", "virtio-vga,edid=on,xres=" + w + ",yres=" + h);
         }
-        add(a, "-device", "qemu-xhci,id=xhci");
-        add(a, "-device", "usb-tablet,bus=xhci.0");
+        // The machine's standard USB controller (UHCI on "pc", EHCI+UHCI on
+        // "q35"): every guest has drivers for it, Windows XP included.
+        a.add("-usb");
+        add(a, "-device", "usb-tablet");
 
         add(a, "-display", "none");
         if (vncSocket != null) {

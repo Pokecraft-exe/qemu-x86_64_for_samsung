@@ -173,6 +173,10 @@ mkdir -p "$QBUILD"
         --enable-tcg \
         --enable-tools \
         --enable-pixman \
+        --enable-hmp \
+        --enable-vdi --enable-vmdk --enable-vhdx --enable-vpc --enable-qed \
+        --enable-qcow1 --enable-parallels --enable-dmg --enable-bochs \
+        --enable-cloop --enable-vvfat \
         --enable-vnc \
         --enable-slirp \
         --enable-fdt=internal \

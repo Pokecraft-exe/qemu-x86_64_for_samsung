@@ -186,7 +186,7 @@ DEX=
 if [ "${USE_PREBUILT_DEX:-0}" != 1 ] && JDK=$(find_jdk); then
     JAVA="$JDK/bin/java"
     # Start the compiler through "java -m": some javac launchers are broken.
-    if ( "$JAVA" -m jdk.compiler/com.sun.tools.javac.Main -version ) >/dev/null 2>&1; then
+    if ( "$JAVA" -m jdk.compiler/com.sun.tools.javac.Main -version; exit $? ) >/dev/null 2>&1; then
         info "javac ($JDK)"
         find "$HERE/app/src/main/java" -name '*.java' > "$OUT/sources.txt"
         if "$JAVA" -m jdk.compiler/com.sun.tools.javac.Main --release 8 -nowarn -encoding UTF-8 \

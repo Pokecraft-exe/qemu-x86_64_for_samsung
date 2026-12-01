@@ -370,23 +370,37 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                 + sizeString(display.desiredGuestSize()) + ")", this::scaleDialog);
         item("Fit VM to screen now", "Re-send the phone screen size to the guest",
                 display::fitGuestToScreen);
-        item("Display adapter", "virtio".equals(prefs.display())
-                        ? "virtio-vga (follows rotation)" : "Standard VGA (fixed size)",
-                () -> choice("Display adapter (next start)",
-                        new String[]{"virtio-vga: follows phone size and rotation "
-                                + "(needs a virtio-gpu driver in the guest)",
-                                "Standard VGA: size set at boot, best compatibility"},
-                        "virtio".equals(prefs.display()) ? 0 : 1,
-                        i -> prefs.setDisplay(i == 0 ? "virtio" : "std")));
+        item("Display adapter", displayName(prefs.display()), () -> choice(
+                "Display adapter (next start)",
+                new String[]{"virtio-vga: follows phone size and rotation "
+                        + "(Linux, Windows with virtio-win driver)",
+                        "Standard VGA: size set at boot",
+                        "Cirrus: Windows XP / 2000 / older systems"},
+                "std".equals(prefs.display()) ? 1 : "cirrus".equals(prefs.display()) ? 2 : 0,
+                i -> prefs.setDisplay(i == 1 ? "std" : i == 2 ? "cirrus" : "virtio")));
 
         header("Settings (next start)");
+        item("Preset: Windows XP / old systems", "pc machine, IDE disk, Cirrus display",
+                () -> {
+                    prefs.setMachine("pc");
+                    prefs.setDiskInterface("ide");
+                    prefs.setDisplay("cirrus");
+                    toast("Preset applied (next start)");
+                });
+        item("Preset: modern systems", "q35, IDE/SATA disk, virtio-vga (rotation)",
+                () -> {
+                    prefs.setMachine("q35");
+                    prefs.setDiskInterface("ide");
+                    prefs.setDisplay("virtio");
+                    toast("Preset applied (next start)");
+                });
         item("Memory", prefs.memoryMb() + " MiB", () -> numberDialog("Memory (MiB)",
                 prefs.memoryMb(), 128, 16384, prefs::setMemoryMb));
         item("CPUs", Integer.toString(prefs.cpus()), () -> numberDialog("Virtual CPUs",
                 prefs.cpus(), 1, 16, prefs::setCpus));
         item("Machine", "q35".equals(prefs.machine()) ? "q35 (modern)" : "pc / i440fx (legacy)",
-                () -> choice("Machine type", new String[]{"q35 (modern, AHCI/SATA)",
-                                "pc / i440fx (legacy, IDE)"},
+                () -> choice("Machine type", new String[]{"q35 (modern, SATA disk)",
+                                "pc / i440fx (legacy, IDE disk: Windows XP and older)"},
                         "q35".equals(prefs.machine()) ? 0 : 1,
                         i -> prefs.setMachine(i == 0 ? "q35" : "pc")));
         item("Disk interface", "virtio".equals(prefs.diskInterface())
@@ -1157,6 +1171,16 @@ public class MainActivity extends Activity implements DisplayView.Callback {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private static String displayName(String d) {
+        if ("std".equals(d)) {
+            return "Standard VGA (fixed size)";
+        }
+        if ("cirrus".equals(d)) {
+            return "Cirrus (Windows XP / old systems)";
+        }
+        return "virtio-vga (follows rotation)";
     }
 
     private static String name(String path) {
