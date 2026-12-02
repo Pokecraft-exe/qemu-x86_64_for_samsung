@@ -88,6 +88,15 @@ final class VmPrefs {
         p.edit().putBoolean("bootcd", v).apply();
     }
 
+    /** Fixed guest resolution, or {0, 0} to follow the phone screen. */
+    int[] fixedResolution() {
+        return new int[]{p.getInt("resw", 0), p.getInt("resh", 0)};
+    }
+
+    void setFixedResolution(int w, int h) {
+        p.edit().putInt("resw", w).putInt("resh", h).apply();
+    }
+
     float scale() {
         return p.getFloat("scale", 0.5f);
     }

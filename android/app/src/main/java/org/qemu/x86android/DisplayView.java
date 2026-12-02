@@ -11,6 +11,7 @@ import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.PointerIcon;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -57,6 +58,7 @@ public class DisplayView extends View implements RfbClient.Listener {
     private Runnable onPenSeen;
     private Bitmap bitmap;
     private float scale = 0.5f;
+    private int fixedW, fixedH;
     private String message = "VM not running";
 
     private int lastRequestW, lastRequestH;
@@ -128,12 +130,28 @@ public class DisplayView extends View implements RfbClient.Listener {
     /** Guest pixels per phone pixel (1.0 = native resolution). */
     public void setScale(float s) {
         scale = Math.max(0.25f, Math.min(1f, s));
+        fixedW = fixedH = 0;
+        lastRequestW = lastRequestH = 0;
+        scheduleSizeUpdate();
+    }
+
+    /**
+     * Fixed guest resolution (0, 0 = follow the screen). Applied at once
+     * while the VM runs, like plugging in another monitor (needs the
+     * virtio-vga adapter and a virtio-gpu driver in the guest).
+     */
+    public void setFixedResolution(int w, int h) {
+        fixedW = w;
+        fixedH = h;
         lastRequestW = lastRequestH = 0;
         scheduleSizeUpdate();
     }
 
     /** Guest display size that matches this view and the scale. */
     public int[] desiredGuestSize() {
+        if (fixedW > 0 && fixedH > 0) {
+            return new int[]{fixedW, fixedH};
+        }
         int w = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
         int h = getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels;
         int gw = Math.max(320, Math.round(w * scale)) & ~7;
@@ -541,6 +559,18 @@ public class DisplayView extends View implements RfbClient.Listener {
             s += e.getY(i);
         }
         return s / e.getPointerCount();
+    }
+
+    /**
+     * Hide Android's own mouse cursor over the VM screen: the guest draws its
+     * cursor, so a connected mouse would otherwise show two.
+     */
+    @Override
+    public PointerIcon onResolvePointerIcon(MotionEvent e, int pointerIndex) {
+        if (client != null && e.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            return PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_NULL);
+        }
+        return super.onResolvePointerIcon(e, pointerIndex);
     }
 
     /** Hardware mouse (USB/Bluetooth/DeX): pass buttons straight through. */

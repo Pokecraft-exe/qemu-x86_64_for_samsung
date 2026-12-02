@@ -158,7 +158,9 @@ info "aapt2 link"
 # Gradle takes the package name from build.gradle; aapt2 wants it in the manifest.
 sed "s|<manifest |<manifest package=\"$PKG\" |" \
     "$HERE/app/src/main/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
-"$AAPT2" link -o "$OUT/base.apk" \
+rm -f "$OUT/res.zip"
+"$AAPT2" compile --dir "$HERE/app/src/main/res" -o "$OUT/res.zip"
+"$AAPT2" link -o "$OUT/base.apk" "$OUT/res.zip" \
     -I "$ANDROID_JAR" \
     --manifest "$OUT/AndroidManifest.xml" \
     --min-sdk-version $MIN_API --target-sdk-version $API \

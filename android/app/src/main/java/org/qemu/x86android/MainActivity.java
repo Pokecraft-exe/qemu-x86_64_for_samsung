@@ -3,6 +3,9 @@ package org.qemu.x86android;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.GameManager;
+import android.hardware.input.InputManager;
+import android.view.Display;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -131,6 +134,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
             getWindow().setAttributes(lp);
         }
         setContentView(buildUi());
+        preferHighestRefreshRate();
         hideSystemUi();
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
@@ -139,16 +143,97 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Physical mice: usable at any time, announced when (dis)connected
+    // ------------------------------------------------------------------
+
+    private final java.util.Set<Integer> mice = new java.util.HashSet<>();
+
+    private final InputManager.InputDeviceListener inputListener =
+            new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int id) {
+                    InputDevice d = InputDevice.getDevice(id);
+                    if (isMouse(d) && mice.add(id)) {
+                        toast("Mouse connected: " + d.getName() + ". It controls the VM pointer.");
+                    }
+                }
+
+                @Override
+                public void onInputDeviceRemoved(int id) {
+                    if (mice.remove(id)) {
+                        toast("Mouse disconnected");
+                    }
+                }
+
+                @Override
+                public void onInputDeviceChanged(int id) {
+                }
+            };
+
+    private static boolean isMouse(InputDevice d) {
+        return d != null && !d.isVirtual()
+                && d.supportsSource(InputDevice.SOURCE_MOUSE)
+                && !d.supportsSource(InputDevice.SOURCE_TOUCHSCREEN)
+                && !d.supportsSource(InputDevice.SOURCE_STYLUS);
+    }
+
+    /** Ask for the display's highest refresh rate at the current resolution. */
+    private void preferHighestRefreshRate() {
+        Display disp = getWindowManager().getDefaultDisplay();
+        Display.Mode cur = disp.getMode();
+        Display.Mode best = cur;
+        for (Display.Mode m : disp.getSupportedModes()) {
+            if (m.getPhysicalWidth() == cur.getPhysicalWidth()
+                    && m.getPhysicalHeight() == cur.getPhysicalHeight()
+                    && m.getRefreshRate() > best.getRefreshRate()) {
+                best = m;
+            }
+        }
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(lp);
+    }
+
+    /** Android game mode (set by Samsung Game Booster / Game Dashboard). */
+    private String gameModeName() {
+        if (Build.VERSION.SDK_INT < 31) {
+            return null;
+        }
+        GameManager gm = getSystemService(GameManager.class);
+        if (gm == null) {
+            return null;
+        }
+        switch (gm.getGameMode()) {
+            case GameManager.GAME_MODE_PERFORMANCE:
+                return "Performance";
+            case GameManager.GAME_MODE_BATTERY:
+                return "Battery saver";
+            case GameManager.GAME_MODE_STANDARD:
+                return "Standard";
+            default:
+                return "Not set";
+        }
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
         started = true;
+        InputManager im = getSystemService(InputManager.class);
+        im.registerInputDeviceListener(inputListener, null);
+        for (int id : im.getInputDeviceIds()) {
+            if (isMouse(InputDevice.getDevice(id))) {
+                mice.add(id);
+            }
+        }
         bindService(new Intent(this, QemuService.class), conn, Context.BIND_AUTO_CREATE);
     }
 
     @Override
     protected void onStop() {
         started = false;
+        getSystemService(InputManager.class).unregisterInputDeviceListener(inputListener);
         disconnectDisplay("VM running in the background");
         if (service != null) {
             service.removeStateListener(stateListener);
@@ -238,6 +323,10 @@ public class MainActivity extends Activity implements DisplayView.Callback {
             }
         });
         display.setScale(prefs.scale());
+        int[] fixed = prefs.fixedResolution();
+        if (fixed[0] > 0) {
+            display.setFixedResolution(fixed[0], fixed[1]);
+        }
         display.detach("VM not running. Open the menu (☰) to start it.");
         root.addView(display, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -381,8 +470,17 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         menu.addView(hint);
 
         header("Display");
-        item("Resolution", Math.round(prefs.scale() * 100) + "% of the phone screen ("
-                + sizeString(display.desiredGuestSize()) + ")", this::scaleDialog);
+        int[] fixedRes = prefs.fixedResolution();
+        item("Screen resolution", (fixedRes[0] > 0 ? "Fixed " + sizeString(fixedRes)
+                        : Math.round(prefs.scale() * 100) + "% of the phone screen ("
+                        + sizeString(display.desiredGuestSize()) + ")")
+                        + ". Changes apply live with virtio-vga.", this::scaleDialog);
+        String gm = gameModeName();
+        if (gm != null) {
+            item("Game mode", gm + " (set it in Samsung Game Booster / Game Launcher)",
+                    () -> toast("Add this app to Game Launcher, then choose the performance "
+                            + "profile in Game Booster"));
+        }
         item("Fit VM to screen now", "Re-send the phone screen size to the guest",
                 display::fitGuestToScreen);
         item("Display adapter", displayName(prefs.display()), () -> choice(
@@ -1215,21 +1313,40 @@ public class MainActivity extends Activity implements DisplayView.Callback {
     }
 
     private void scaleDialog() {
-        float[] values = {1f, 0.75f, 0.5f, 0.33f};
-        String[] labels = new String[values.length];
-        int checked = 2;
-        for (int i = 0; i < values.length; i++) {
-            labels[i] = Math.round(values[i] * 100) + "%";
-            if (Math.abs(values[i] - prefs.scale()) < 0.01f) {
+        float[] scales = {1f, 0.75f, 0.5f, 0.33f};
+        int[][] fixed = {{800, 600}, {1024, 768}, {1280, 720}, {1366, 768},
+                {1600, 900}, {1920, 1080}};
+        String[] labels = new String[scales.length + fixed.length];
+        int[] cur = prefs.fixedResolution();
+        int checked = -1;
+        for (int i = 0; i < scales.length; i++) {
+            labels[i] = "Match the screen, " + Math.round(scales[i] * 100) + "%";
+            if (cur[0] == 0 && Math.abs(scales[i] - prefs.scale()) < 0.01f) {
                 checked = i;
             }
         }
-        new AlertDialog.Builder(this).setTitle("VM resolution (relative to the phone screen)")
+        for (int i = 0; i < fixed.length; i++) {
+            labels[scales.length + i] = sizeString(fixed[i]);
+            if (cur[0] == fixed[i][0] && cur[1] == fixed[i][1]) {
+                checked = scales.length + i;
+            }
+        }
+        new AlertDialog.Builder(this).setTitle("VM screen resolution")
                 .setSingleChoiceItems(labels, checked, (d, i) -> {
-                    prefs.setScale(values[i]);
-                    display.setScale(values[i]);
+                    if (i < scales.length) {
+                        prefs.setFixedResolution(0, 0);
+                        prefs.setScale(scales[i]);
+                        display.setScale(scales[i]);
+                    } else {
+                        int[] r = fixed[i - scales.length];
+                        prefs.setFixedResolution(r[0], r[1]);
+                        display.setFixedResolution(r[0], r[1]);
+                    }
                     d.dismiss();
-                    toast("VM screen: " + sizeString(display.desiredGuestSize()));
+                    boolean live = service != null && service.isRunning()
+                            && "virtio".equals(prefs.display());
+                    toast("VM screen: " + sizeString(display.desiredGuestSize())
+                            + (live ? " (applied now)" : " (at next start / needs virtio-vga)"));
                 }).show();
     }
 

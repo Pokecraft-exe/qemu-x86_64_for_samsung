@@ -23,7 +23,15 @@
         android:allowBackup="false"
         android:requestLegacyExternalStorage="true"
         android:resizeableActivity="true"
-        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+        android:appCategory="game"
+        android:isGame="true">
+
+        <!-- Recognised as a game by Samsung Game Launcher / Game Booster and
+             Android's Game Dashboard: performance profile, no downscaling. -->
+        <meta-data
+            android:name="android.game_mode_config"
+            android:resource="@xml/game_mode_config" />
 
         <!-- configChanges: rotation/resizes are handled in place, so the VM
              display connection survives and the guest follows the new size. -->
