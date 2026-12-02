@@ -52,6 +52,8 @@ public class DisplayView extends View implements RfbClient.Listener {
     private Callback callback;
     /** S Pen -> virtual pen tablet; null when not in use. */
     private PenClient pen;
+    /** Fingers -> virtual touchscreen; null = fingers act as a mouse. */
+    private PenClient touch;
     private Runnable onPenSeen;
     private Bitmap bitmap;
     private float scale = 0.5f;
@@ -111,6 +113,11 @@ public class DisplayView extends View implements RfbClient.Listener {
     /** Routes S Pen input to the VM's pen tablet (null = S Pen acts as a mouse). */
     public void setPen(PenClient p) {
         pen = p;
+    }
+
+    /** Routes finger input to the VM's touchscreen (null = fingers act as a mouse). */
+    public void setTouch(PenClient t) {
+        touch = t;
     }
 
     /** Called (once per event) when an S Pen event is seen. */
@@ -307,6 +314,57 @@ public class DisplayView extends View implements RfbClient.Listener {
     // ------------------------------------------------------------------
 
     // ------------------------------------------------------------------
+    // Fingers -> HID multi-touch screen
+    // ------------------------------------------------------------------
+
+    private static final int MAX_CONTACTS = 5;
+
+    /** @return true if the event was sent to the touchscreen */
+    private boolean handleTouch(MotionEvent e) {
+        PenClient t = touch;
+        if (t == null || t.isClosed() || dst.width() == 0) {
+            return false;   // no touchscreen: fingers act as a mouse
+        }
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            requestFocus();
+        }
+        // Batched older samples first, for smooth moves.
+        if (action == MotionEvent.ACTION_MOVE) {
+            for (int h = 0; h < e.getHistorySize(); h++) {
+                touchFrame(t, e, h, -1, false);
+            }
+        }
+        boolean allUp = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+        int liftedIndex = action == MotionEvent.ACTION_POINTER_UP ? e.getActionIndex() : -1;
+        touchFrame(t, e, -1, liftedIndex, allUp);
+        return true;
+    }
+
+    /** One frame with all contacts; h = history index, or -1 for current. */
+    private void touchFrame(PenClient t, MotionEvent e, int h, int liftedIndex, boolean allUp) {
+        int n = Math.min(e.getPointerCount(), MAX_CONTACTS);
+        byte[] p = new byte[2 + MAX_CONTACTS * 6];
+        p[0] = 0x54;
+        p[1] = (byte) n;
+        for (int i = 0; i < n; i++) {
+            float vx = h < 0 ? e.getX(i) : e.getHistoricalX(i, h);
+            float vy = h < 0 ? e.getY(i) : e.getHistoricalY(i, h);
+            int x = Math.round(Math.max(0f, Math.min(1f, (vx - dst.left) / dst.width())) * 32767);
+            int y = Math.round(Math.max(0f, Math.min(1f, (vy - dst.top) / dst.height())) * 32767);
+            boolean tip = !allUp && i != liftedIndex;
+            int o = 2 + i * 6;
+            p[o] = (byte) (e.getPointerId(i) & 0x7f);
+            p[o + 1] = (byte) (tip ? 1 : 0);
+            p[o + 2] = (byte) x;
+            p[o + 3] = (byte) (x >> 8);
+            p[o + 4] = (byte) y;
+            p[o + 5] = (byte) (y >> 8);
+        }
+        t.sendRaw(p);
+    }
+
+    // ------------------------------------------------------------------
     // S Pen -> HID pen tablet
     // ------------------------------------------------------------------
 
@@ -412,6 +470,9 @@ public class DisplayView extends View implements RfbClient.Listener {
             return super.onTouchEvent(e);
         }
         if (SPen.isPen(e) && handlePen(e)) {
+            return true;
+        }
+        if (!e.isFromSource(InputDevice.SOURCE_MOUSE) && !SPen.isPen(e) && handleTouch(e)) {
             return true;
         }
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) {

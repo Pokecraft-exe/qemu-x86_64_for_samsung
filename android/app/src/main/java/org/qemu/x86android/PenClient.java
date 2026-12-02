@@ -10,8 +10,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Sends S Pen samples to QEMU's usb-pen-tablet device (hw/usb/dev-pen.c)
- * through its chardev unix socket: 10-byte little-endian packets.
+ * Sends S Pen samples (10-byte packets) or touchscreen frames (32-byte
+ * packets) to QEMU's usb-pen-tablet / usb-touchscreen devices
+ * (hw/usb/dev-pen.c) through their chardev unix sockets.
  */
 final class PenClient {
     static final int IN_RANGE = 16;
@@ -58,6 +59,25 @@ final class PenClient {
                 (byte) pressure, (byte) (pressure >> 8),
                 (byte) tiltX, (byte) tiltY,
         };
+        try {
+            tx.execute(() -> {
+                try {
+                    out.write(p);
+                } catch (IOException e) {
+                    close();
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            // closed
+        }
+    }
+
+    /** Sends a pre-built packet (used for touchscreen frames). */
+    void sendRaw(byte[] packet) {
+        if (closed) {
+            return;
+        }
+        final byte[] p = packet.clone();
         try {
             tx.execute(() -> {
                 try {

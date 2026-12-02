@@ -74,6 +74,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
 
     private RfbClient rfb;
     private PenClient penClient;
+    private PenClient touchClient;
     private int displayGen;
     private boolean started;
     private boolean bootPrompt;
@@ -397,6 +398,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         item("Preset: Windows XP / old systems",
                 "pc machine, IDE disk, Cirrus display, XP-compatible ACPI",
                 () -> {
+                    prefs.setTouchscreen(false);   // no touch drivers in XP
                     prefs.setAcpi(true);
                     prefs.setXpAcpiCompat(true);
                     prefs.setMachine("pc");
@@ -406,6 +408,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                 });
         item("Preset: modern systems", "q35, IDE/SATA disk, virtio-vga (rotation)",
                 () -> {
+                    prefs.setTouchscreen(true);
                     prefs.setAcpi(true);
                     prefs.setXpAcpiCompat(false);
                     prefs.setMachine("q35");
@@ -428,6 +431,15 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                                 "VirtIO block (faster, needs virtio drivers)"},
                         "virtio".equals(prefs.diskInterface()) ? 1 : 0,
                         i -> prefs.setDiskInterface(i == 1 ? "virtio" : "ide")));
+        item("Touch input", prefs.touchscreen()
+                        ? "Touchscreen: fingers touch the VM's screen (Windows 7+ / Linux)"
+                        : "Mouse: tap = click, long press = right click (Windows XP)",
+                () -> {
+                    prefs.setTouchscreen(!prefs.touchscreen());
+                    toast("Applies at the next VM start");
+                    refreshMenu();
+                    openDrawerSilently();
+                });
         if (SPen.supported(this, prefs)) {
             item("S Pen", prefs.spenEnabled()
                             ? "Pen tablet with pressure and tilt (Windows 7+ / Linux); "
@@ -647,6 +659,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                             display.attach(c);
                             display.requestFocus();
                             connectPen(gen);
+                            connectTouch(gen);
                         });
                         c.run();
                         return;
@@ -704,6 +717,32 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         };
     }
 
+    /** Connects the fingers to QEMU's touchscreen, if the VM has one. */
+    private void connectTouch(int gen) {
+        File sock = launcher.touchSocket();
+        if (!sock.exists()) {
+            return;
+        }
+        new Thread(() -> {
+            for (int attempt = 0; attempt < 50 && gen == displayGen; attempt++) {
+                try {
+                    PenClient c = PenClient.connect(sock.getAbsolutePath());
+                    runOnUiThread(() -> {
+                        if (gen != displayGen) {
+                            c.close();
+                            return;
+                        }
+                        touchClient = c;
+                        display.setTouch(c);
+                    });
+                    return;
+                } catch (IOException e) {
+                    SystemClock.sleep(100);
+                }
+            }
+        }, "touch-connect").start();
+    }
+
     /** Connects the S Pen to QEMU's pen tablet, if the VM has one. */
     private void connectPen(int gen) {
         File sock = launcher.penSocket();
@@ -731,6 +770,12 @@ public class MainActivity extends Activity implements DisplayView.Callback {
     }
 
     private void disconnectDisplay(String message) {
+        PenClient tc = touchClient;
+        touchClient = null;
+        display.setTouch(null);
+        if (tc != null) {
+            tc.close();
+        }
         PenClient pc = penClient;
         penClient = null;
         display.setPen(null);

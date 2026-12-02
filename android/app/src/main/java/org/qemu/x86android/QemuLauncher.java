@@ -63,6 +63,11 @@ public final class QemuLauncher {
         return new File(context.getFilesDir(), FIRMWARE_ASSET_DIR);
     }
 
+    /** Unix socket on which QEMU's touchscreen receives finger frames. */
+    public File touchSocket() {
+        return new File(context.getFilesDir(), "touch.sock");
+    }
+
     /** Unix socket on which QEMU's pen tablet receives S Pen samples. */
     public File penSocket() {
         return new File(context.getFilesDir(), "pen.sock");
@@ -226,6 +231,9 @@ public final class QemuLauncher {
         //noinspection ResultOfMethodCallIgnored
         penSocket().delete();
         cfg.penSocket = cfg.spen ? penSocket().getAbsolutePath() : null;
+        //noinspection ResultOfMethodCallIgnored
+        touchSocket().delete();
+        cfg.touchSocket = cfg.touchscreen ? touchSocket().getAbsolutePath() : null;
 
         List<String> cmd = commandLine(cfg);
         log.onLine("$ " + String.join(" ", cmd));

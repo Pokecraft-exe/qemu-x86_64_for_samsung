@@ -41,6 +41,10 @@ public class VmConfig implements Serializable {
      * temporary overlay and are discarded when QEMU stops.
      */
     public String sharePath;
+    /** Add a virtual multi-touch screen: fingers act as touches in the VM. */
+    public boolean touchscreen = true;
+    /** Unix socket of the touchscreen (set by QemuLauncher). */
+    public String touchSocket;
     /** Add the virtual pen tablet for the S Pen (hw/usb/dev-pen.c). */
     public boolean spen = false;
     /** Unix socket of the pen tablet (set by QemuLauncher). */
@@ -135,6 +139,12 @@ public class VmConfig implements Serializable {
         // "q35"): every guest has drivers for it, Windows XP included.
         a.add("-usb");
         add(a, "-device", "usb-tablet");
+        if (touchSocket != null) {
+            // Generic USB HID multi-touch screen (5 contacts).
+            add(a, "-chardev", "socket,id=touch,path=" + escape(touchSocket)
+                    + ",server=on,wait=off");
+            add(a, "-device", "usb-touchscreen,chardev=touch");
+        }
         if (penSocket != null) {
             // Generic USB HID pen tablet (pressure, tilt, eraser, side
             // button); the app writes S Pen samples to this socket.

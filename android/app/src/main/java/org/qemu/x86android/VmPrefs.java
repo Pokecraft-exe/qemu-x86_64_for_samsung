@@ -130,6 +130,15 @@ final class VmPrefs {
         p.edit().putString("sharepath", v).apply();
     }
 
+    /** Fingers drive a virtual touchscreen (true) or the mouse (false). */
+    boolean touchscreen() {
+        return p.getBoolean("touchscreen", true);
+    }
+
+    void setTouchscreen(boolean v) {
+        p.edit().putBoolean("touchscreen", v).apply();
+    }
+
     boolean spenEnabled() {
         return p.getBoolean("spen", true);
     }
@@ -187,6 +196,7 @@ final class VmPrefs {
         c.acpi = acpi();
         c.xpAcpiCompat = xpAcpiCompat();
         c.sharePath = shareEnabled() ? sharePath() : null;
+        c.touchscreen = touchscreen();
         c.displayWidth = displayW;
         c.displayHeight = displayH;
         return c;
