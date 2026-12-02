@@ -41,6 +41,10 @@ public class VmConfig implements Serializable {
      * temporary overlay and are discarded when QEMU stops.
      */
     public String sharePath;
+    /** Add the virtual pen tablet for the S Pen (hw/usb/dev-pen.c). */
+    public boolean spen = false;
+    /** Unix socket of the pen tablet (set by QemuLauncher). */
+    public String penSocket;
     /** Boot from the CD first. */
     public boolean bootFromCd = true;
     /**
@@ -131,6 +135,13 @@ public class VmConfig implements Serializable {
         // "q35"): every guest has drivers for it, Windows XP included.
         a.add("-usb");
         add(a, "-device", "usb-tablet");
+        if (penSocket != null) {
+            // Generic USB HID pen tablet (pressure, tilt, eraser, side
+            // button); the app writes S Pen samples to this socket.
+            add(a, "-chardev", "socket,id=spen,path=" + escape(penSocket)
+                    + ",server=on,wait=off");
+            add(a, "-device", "usb-pen-tablet,chardev=spen");
+        }
 
         add(a, "-display", "none");
         if (vncSocket != null) {

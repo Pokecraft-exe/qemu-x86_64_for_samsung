@@ -130,6 +130,23 @@ final class VmPrefs {
         p.edit().putString("sharepath", v).apply();
     }
 
+    boolean spenEnabled() {
+        return p.getBoolean("spen", true);
+    }
+
+    void setSpenEnabled(boolean v) {
+        p.edit().putBoolean("spen", v).apply();
+    }
+
+    /** An S Pen event was seen on this (Samsung) device. */
+    boolean spenSeen() {
+        return p.getBoolean("spenseen", false);
+    }
+
+    void setSpenSeen() {
+        p.edit().putBoolean("spenseen", true).apply();
+    }
+
     String jitMode() {
         return p.getString("jit", "default");
     }

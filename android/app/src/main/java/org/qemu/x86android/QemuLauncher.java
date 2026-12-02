@@ -63,6 +63,11 @@ public final class QemuLauncher {
         return new File(context.getFilesDir(), FIRMWARE_ASSET_DIR);
     }
 
+    /** Unix socket on which QEMU's pen tablet receives S Pen samples. */
+    public File penSocket() {
+        return new File(context.getFilesDir(), "pen.sock");
+    }
+
     /** Unix socket on which QEMU serves the display to {@link DisplayView}. */
     public File vncSocket() {
         return new File(context.getFilesDir(), "display.sock");
@@ -218,6 +223,9 @@ public final class QemuLauncher {
         //noinspection ResultOfMethodCallIgnored
         sock.delete();
         cfg.vncSocket = sock.getAbsolutePath();
+        //noinspection ResultOfMethodCallIgnored
+        penSocket().delete();
+        cfg.penSocket = cfg.spen ? penSocket().getAbsolutePath() : null;
 
         List<String> cmd = commandLine(cfg);
         log.onLine("$ " + String.join(" ", cmd));

@@ -73,6 +73,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
     private int drawerWidth;
 
     private RfbClient rfb;
+    private PenClient penClient;
     private int displayGen;
     private boolean started;
     private boolean bootPrompt;
@@ -228,6 +229,13 @@ public class MainActivity extends Activity implements DisplayView.Callback {
 
         display = new DisplayView(this);
         display.setCallback(this);
+        display.setOnPenSeen(() -> {
+            if (SPen.isSamsung() && !prefs.spenSeen()) {
+                prefs.setSpenSeen();
+                toast("S Pen detected: it can be used as a pen tablet in the VM "
+                        + "(Settings \u2192 S Pen)");
+            }
+        });
         display.setScale(prefs.scale());
         display.detach("VM not running. Open the menu (☰) to start it.");
         root.addView(display, new FrameLayout.LayoutParams(
@@ -420,6 +428,18 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                                 "VirtIO block (faster, needs virtio drivers)"},
                         "virtio".equals(prefs.diskInterface()) ? 1 : 0,
                         i -> prefs.setDiskInterface(i == 1 ? "virtio" : "ide")));
+        if (SPen.supported(this, prefs)) {
+            item("S Pen", prefs.spenEnabled()
+                            ? "Pen tablet with pressure and tilt (Windows 7+ / Linux); "
+                            + "Windows XP: turn off to use it as a mouse"
+                            : "Off: the S Pen works as a mouse",
+                    () -> {
+                        prefs.setSpenEnabled(!prefs.spenEnabled());
+                        toast("Applies at the next VM start");
+                        refreshMenu();
+                        openDrawerSilently();
+                    });
+        }
         item("Phone disk", prefs.shareEnabled()
                         ? "On: drive PHONE shows " + shortPath(prefs.sharePath())
                         : "Off (show the phone's files as a disk in the VM)",
@@ -578,6 +598,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         }
         int[] size = display.desiredGuestSize();
         VmConfig cfg = prefs.toConfig(size[0], size[1]);
+        cfg.spen = prefs.spenEnabled() && SPen.supported(this, prefs);
         service.clearLog();
         guestRes = "";
         display.detach("Starting VM…");
@@ -625,6 +646,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                             rfb = c;
                             display.attach(c);
                             display.requestFocus();
+                            connectPen(gen);
                         });
                         c.run();
                         return;
@@ -682,7 +704,39 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         };
     }
 
+    /** Connects the S Pen to QEMU's pen tablet, if the VM has one. */
+    private void connectPen(int gen) {
+        File sock = launcher.penSocket();
+        if (!sock.exists()) {
+            return;
+        }
+        new Thread(() -> {
+            for (int attempt = 0; attempt < 50 && gen == displayGen; attempt++) {
+                try {
+                    PenClient c = PenClient.connect(sock.getAbsolutePath());
+                    runOnUiThread(() -> {
+                        if (gen != displayGen) {
+                            c.close();
+                            return;
+                        }
+                        penClient = c;
+                        display.setPen(c);
+                    });
+                    return;
+                } catch (IOException e) {
+                    SystemClock.sleep(100);
+                }
+            }
+        }, "pen-connect").start();
+    }
+
     private void disconnectDisplay(String message) {
+        PenClient pc = penClient;
+        penClient = null;
+        display.setPen(null);
+        if (pc != null) {
+            pc.close();
+        }
         displayGen++;
         RfbClient c = rfb;
         rfb = null;

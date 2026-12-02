@@ -50,6 +50,9 @@ public class DisplayView extends View implements RfbClient.Listener {
 
     private RfbClient client;
     private Callback callback;
+    /** S Pen -> virtual pen tablet; null when not in use. */
+    private PenClient pen;
+    private Runnable onPenSeen;
     private Bitmap bitmap;
     private float scale = 0.5f;
     private String message = "VM not running";
@@ -103,6 +106,16 @@ public class DisplayView extends View implements RfbClient.Listener {
 
     public void setCallback(Callback cb) {
         callback = cb;
+    }
+
+    /** Routes S Pen input to the VM's pen tablet (null = S Pen acts as a mouse). */
+    public void setPen(PenClient p) {
+        pen = p;
+    }
+
+    /** Called (once per event) when an S Pen event is seen. */
+    public void setOnPenSeen(Runnable r) {
+        onPenSeen = r;
     }
 
     /** Guest pixels per phone pixel (1.0 = native resolution). */
@@ -293,6 +306,72 @@ public class DisplayView extends View implements RfbClient.Listener {
     // Pointer input
     // ------------------------------------------------------------------
 
+    // ------------------------------------------------------------------
+    // S Pen -> HID pen tablet
+    // ------------------------------------------------------------------
+
+    /** @return true if the event was sent to the pen tablet */
+    private boolean handlePen(MotionEvent e) {
+        if (onPenSeen != null) {
+            onPenSeen.run();
+        }
+        PenClient p = pen;
+        if (p == null || p.isClosed() || dst.width() == 0) {
+            return false;   // no pen tablet: the S Pen works as a mouse
+        }
+        int action = e.getActionMasked();
+        boolean eraser = e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER;
+        boolean barrel = (e.getButtonState()
+                & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_SECONDARY)) != 0;
+
+        if (action == MotionEvent.ACTION_HOVER_EXIT || action == MotionEvent.ACTION_CANCEL) {
+            penSample(p, 0, e.getX(), e.getY(), 0, 0, 0);
+            return true;
+        }
+        boolean touching = action == MotionEvent.ACTION_DOWN
+                || action == MotionEvent.ACTION_MOVE
+                || action == MotionEvent.ACTION_POINTER_DOWN;
+        int flags = PenClient.IN_RANGE
+                | (barrel ? PenClient.BARREL : 0)
+                | (eraser ? PenClient.INVERT : 0)
+                | (touching ? (eraser ? PenClient.ERASER : PenClient.TIP) : 0);
+
+        // Older samples batched into this event give smooth strokes.
+        for (int h = 0; h < e.getHistorySize(); h++) {
+            penSample(p, flags, e.getHistoricalX(h), e.getHistoricalY(h),
+                    touching ? e.getHistoricalPressure(h) : 0,
+                    e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, h),
+                    e.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, h));
+        }
+        penSample(p, flags, e.getX(), e.getY(), touching ? e.getPressure() : 0,
+                e.getAxisValue(MotionEvent.AXIS_TILT),
+                e.getAxisValue(MotionEvent.AXIS_ORIENTATION));
+        return true;
+    }
+
+    private void penSample(PenClient p, int flags, float vx, float vy, float pressure,
+                           float tilt, float orientation) {
+        float nx = (vx - dst.left) / dst.width();
+        float ny = (vy - dst.top) / dst.height();
+        int x = Math.round(Math.max(0f, Math.min(1f, nx)) * 32767);
+        int y = Math.round(Math.max(0f, Math.min(1f, ny)) * 32767);
+        int z = Math.round(Math.max(0f, Math.min(1f, pressure)) * 4095);
+        if ((flags & (PenClient.TIP | PenClient.ERASER)) != 0 && z == 0) {
+            z = 1;   // touching with zero pressure would read as hovering
+        }
+        // Android: tilt = angle from the screen normal, orientation = direction
+        // the pen leans (0 = towards the top, +pi/2 = right). HID: X tilt
+        // positive to the right, Y tilt positive towards the bottom.
+        double t = Math.tan(Math.min(tilt, 1.55f));
+        int tiltX = (int) Math.round(Math.toDegrees(Math.atan(Math.sin(orientation) * t)));
+        int tiltY = (int) Math.round(Math.toDegrees(Math.atan(-Math.cos(orientation) * t)));
+        p.send(flags, x, y, z, clampTilt(tiltX), clampTilt(tiltY));
+    }
+
+    private static int clampTilt(int v) {
+        return Math.max(-90, Math.min(90, v));
+    }
+
     private int fbX(float x) {
         RfbClient c = client;
         if (c == null || dst.width() == 0) {
@@ -331,6 +410,9 @@ public class DisplayView extends View implements RfbClient.Listener {
     public boolean onTouchEvent(MotionEvent e) {
         if (client == null) {
             return super.onTouchEvent(e);
+        }
+        if (SPen.isPen(e) && handlePen(e)) {
+            return true;
         }
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) {
             return onMouseEvent(e);
@@ -420,6 +502,9 @@ public class DisplayView extends View implements RfbClient.Listener {
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent e) {
+        if (client != null && SPen.isPen(e) && handlePen(e)) {
+            return true;
+        }
         if (client != null && e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_HOVER_MOVE:
