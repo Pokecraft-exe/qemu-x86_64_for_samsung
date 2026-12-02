@@ -112,6 +112,24 @@ final class StoragePaths {
         return null;
     }
 
+    /** Path of a folder picked with ACTION_OPEN_DOCUMENT_TREE, or null. */
+    static String resolveTree(Uri tree) {
+        try {
+            String id = DocumentsContract.getTreeDocumentId(tree);
+            if (!"com.android.externalstorage.documents".equals(tree.getAuthority())) {
+                return null;
+            }
+            String[] parts = id.split(":", 2);
+            String rel = parts.length > 1 ? parts[1] : "";
+            if ("primary".equalsIgnoreCase(parts[0])) {
+                return new File(Environment.getExternalStorageDirectory(), rel).getPath();
+            }
+            return "/storage/" + parts[0] + (rel.isEmpty() ? "" : "/" + rel);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     static String displayName(Context c, Uri uri) {
         try (Cursor cur = c.getContentResolver().query(uri,
                 new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {

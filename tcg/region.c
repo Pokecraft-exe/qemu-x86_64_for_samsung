@@ -927,3 +927,61 @@ size_t tcg_code_capacity(void)
 
     return capacity;
 }
+
+#if defined(__ANDROID__) && defined(__aarch64__)
+/*
+ * Local Android port: print why QEMU crashed (to stderr, which the app
+ * shows) before the default handler kills the process. Android apps can't
+ * read the system tombstones, so this is the only way to see the cause.
+ */
+#include <dlfcn.h>
+#include <ucontext.h>
+
+/* Weak: absent in static builds, where module lookup is skipped. */
+#pragma weak dladdr
+
+static void android_fatal_signal(int sig, siginfo_t *si, void *ctx)
+{
+    ucontext_t *uc = ctx;
+    uintptr_t pc = uc->uc_mcontext.pc;
+    bool jit = in_code_gen_buffer((void *)pc);
+    Dl_info di = { 0 };
+    bool known = !jit && dladdr != NULL && dladdr((void *)pc, &di) && di.dli_fname;
+    uint32_t insn = (jit || known) ? *(volatile uint32_t *)pc : 0;
+    char buf[640];
+    int n;
+
+    n = snprintf(buf, sizeof(buf),
+                 "\nqemu: fatal signal %d (%s), code %d, fault address %p\n"
+                 "qemu: pc %p, instruction 0x%08x, in %s",
+                 sig, strsignal(sig), si->si_code, si->si_addr,
+                 (void *)pc, insn,
+                 jit ? "JIT code buffer" : known ? di.dli_fname : "unknown memory");
+    if (known) {
+        n += snprintf(buf + n, sizeof(buf) - n, " +0x%lx (%s)",
+                      (unsigned long)(pc - (uintptr_t)di.dli_fbase),
+                      di.dli_sname ? di.dli_sname : "?");
+    }
+    n += snprintf(buf + n, sizeof(buf) - n,
+                  "\nqemu: lr %p, host cpuinfo 0x%x\n",
+                  (void *)(uintptr_t)uc->uc_mcontext.regs[30], cpuinfo);
+    if (n > 0) {
+        ssize_t r = write(STDERR_FILENO, buf, MIN((size_t)n, sizeof(buf) - 1));
+        (void)r;
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void __attribute__((constructor)) android_install_crash_handler(void)
+{
+    struct sigaction sa = { 0 };
+    sa.sa_sigaction = android_fatal_signal;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+}
+#endif

@@ -3,6 +3,11 @@ package org.qemu.x86android;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.GameManager;
+import android.hardware.input.InputManager;
+import android.view.Display;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -56,6 +61,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
     private static final int REQ_TOOL_RESIZE = 4;
     private static final int REQ_TOOL_CONVERT = 5;
     private static final int REQ_TOOL_CHECK = 6;
+    private static final int REQ_SHARE_FOLDER = 7;
 
     private VmPrefs prefs;
     private QemuLauncher launcher;
@@ -70,6 +76,8 @@ public class MainActivity extends Activity implements DisplayView.Callback {
     private int drawerWidth;
 
     private RfbClient rfb;
+    private PenClient penClient;
+    private PenClient touchClient;
     private int displayGen;
     private boolean started;
     private boolean bootPrompt;
@@ -80,6 +88,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
             connectDisplay();
         } else {
             disconnectDisplay("VM stopped. Open the menu (☰) to start it.");
+            showExitReportIfAny();
         }
         updateKeepScreenOn();
         refreshMenu();
@@ -92,6 +101,8 @@ public class MainActivity extends Activity implements DisplayView.Callback {
             service.addStateListener(stateListener);
             if (service.isRunning()) {
                 connectDisplay();
+            } else if (showExitReportIfAny()) {
+                // the report dialog is shown first
             } else if (prefs.firstRun() || (prefs.diskPath() == null && prefs.isoPath() == null)) {
                 prefs.setFirstRunDone();
                 showBootMediaDialog();
@@ -123,6 +134,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
             getWindow().setAttributes(lp);
         }
         setContentView(buildUi());
+        preferHighestRefreshRate();
         hideSystemUi();
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
@@ -131,16 +143,97 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Physical mice: usable at any time, announced when (dis)connected
+    // ------------------------------------------------------------------
+
+    private final java.util.Set<Integer> mice = new java.util.HashSet<>();
+
+    private final InputManager.InputDeviceListener inputListener =
+            new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int id) {
+                    InputDevice d = InputDevice.getDevice(id);
+                    if (isMouse(d) && mice.add(id)) {
+                        toast("Mouse connected: " + d.getName() + ". It controls the VM pointer.");
+                    }
+                }
+
+                @Override
+                public void onInputDeviceRemoved(int id) {
+                    if (mice.remove(id)) {
+                        toast("Mouse disconnected");
+                    }
+                }
+
+                @Override
+                public void onInputDeviceChanged(int id) {
+                }
+            };
+
+    private static boolean isMouse(InputDevice d) {
+        return d != null && !d.isVirtual()
+                && d.supportsSource(InputDevice.SOURCE_MOUSE)
+                && !d.supportsSource(InputDevice.SOURCE_TOUCHSCREEN)
+                && !d.supportsSource(InputDevice.SOURCE_STYLUS);
+    }
+
+    /** Ask for the display's highest refresh rate at the current resolution. */
+    private void preferHighestRefreshRate() {
+        Display disp = getWindowManager().getDefaultDisplay();
+        Display.Mode cur = disp.getMode();
+        Display.Mode best = cur;
+        for (Display.Mode m : disp.getSupportedModes()) {
+            if (m.getPhysicalWidth() == cur.getPhysicalWidth()
+                    && m.getPhysicalHeight() == cur.getPhysicalHeight()
+                    && m.getRefreshRate() > best.getRefreshRate()) {
+                best = m;
+            }
+        }
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(lp);
+    }
+
+    /** Android game mode (set by Samsung Game Booster / Game Dashboard). */
+    private String gameModeName() {
+        if (Build.VERSION.SDK_INT < 31) {
+            return null;
+        }
+        GameManager gm = getSystemService(GameManager.class);
+        if (gm == null) {
+            return null;
+        }
+        switch (gm.getGameMode()) {
+            case GameManager.GAME_MODE_PERFORMANCE:
+                return "Performance";
+            case GameManager.GAME_MODE_BATTERY:
+                return "Battery saver";
+            case GameManager.GAME_MODE_STANDARD:
+                return "Standard";
+            default:
+                return "Not set";
+        }
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
         started = true;
+        InputManager im = getSystemService(InputManager.class);
+        im.registerInputDeviceListener(inputListener, null);
+        for (int id : im.getInputDeviceIds()) {
+            if (isMouse(InputDevice.getDevice(id))) {
+                mice.add(id);
+            }
+        }
         bindService(new Intent(this, QemuService.class), conn, Context.BIND_AUTO_CREATE);
     }
 
     @Override
     protected void onStop() {
         started = false;
+        getSystemService(InputManager.class).unregisterInputDeviceListener(inputListener);
         disconnectDisplay("VM running in the background");
         if (service != null) {
             service.removeStateListener(stateListener);
@@ -222,7 +315,18 @@ public class MainActivity extends Activity implements DisplayView.Callback {
 
         display = new DisplayView(this);
         display.setCallback(this);
+        display.setOnPenSeen(() -> {
+            if (SPen.isSamsung() && !prefs.spenSeen()) {
+                prefs.setSpenSeen();
+                toast("S Pen detected: it can be used as a pen tablet in the VM "
+                        + "(Settings \u2192 S Pen)");
+            }
+        });
         display.setScale(prefs.scale());
+        int[] fixed = prefs.fixedResolution();
+        if (fixed[0] > 0) {
+            display.setFixedResolution(fixed[0], fixed[1]);
+        }
         display.detach("VM not running. Open the menu (☰) to start it.");
         root.addView(display, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -366,27 +470,57 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         menu.addView(hint);
 
         header("Display");
-        item("Resolution", Math.round(prefs.scale() * 100) + "% of the phone screen ("
-                + sizeString(display.desiredGuestSize()) + ")", this::scaleDialog);
+        int[] fixedRes = prefs.fixedResolution();
+        item("Screen resolution", (fixedRes[0] > 0 ? "Fixed " + sizeString(fixedRes)
+                        : Math.round(prefs.scale() * 100) + "% of the phone screen ("
+                        + sizeString(display.desiredGuestSize()) + ")")
+                        + ". Changes apply live with virtio-vga.", this::scaleDialog);
+        String gm = gameModeName();
+        if (gm != null) {
+            item("Game mode", gm + " (set it in Samsung Game Booster / Game Launcher)",
+                    () -> toast("Add this app to Game Launcher, then choose the performance "
+                            + "profile in Game Booster"));
+        }
         item("Fit VM to screen now", "Re-send the phone screen size to the guest",
                 display::fitGuestToScreen);
-        item("Display adapter", "virtio".equals(prefs.display())
-                        ? "virtio-vga (follows rotation)" : "Standard VGA (fixed size)",
-                () -> choice("Display adapter (next start)",
-                        new String[]{"virtio-vga: follows phone size and rotation "
-                                + "(needs a virtio-gpu driver in the guest)",
-                                "Standard VGA: size set at boot, best compatibility"},
-                        "virtio".equals(prefs.display()) ? 0 : 1,
-                        i -> prefs.setDisplay(i == 0 ? "virtio" : "std")));
+        item("Display adapter", displayName(prefs.display()), () -> choice(
+                "Display adapter (next start)",
+                new String[]{"virtio-vga: follows phone size and rotation "
+                        + "(Linux, Windows with virtio-win driver)",
+                        "Standard VGA: size set at boot",
+                        "Cirrus: Windows XP / 2000 / older systems"},
+                "std".equals(prefs.display()) ? 1 : "cirrus".equals(prefs.display()) ? 2 : 0,
+                i -> prefs.setDisplay(i == 1 ? "std" : i == 2 ? "cirrus" : "virtio")));
 
         header("Settings (next start)");
+        item("Preset: Windows XP / old systems",
+                "pc machine, IDE disk, Cirrus display, XP-compatible ACPI",
+                () -> {
+                    prefs.setTouchscreen(false);   // no touch drivers in XP
+                    prefs.setAcpi(true);
+                    prefs.setXpAcpiCompat(true);
+                    prefs.setMachine("pc");
+                    prefs.setDiskInterface("ide");
+                    prefs.setDisplay("cirrus");
+                    toast("Preset applied (next start)");
+                });
+        item("Preset: modern systems", "q35, IDE/SATA disk, virtio-vga (rotation)",
+                () -> {
+                    prefs.setTouchscreen(true);
+                    prefs.setAcpi(true);
+                    prefs.setXpAcpiCompat(false);
+                    prefs.setMachine("q35");
+                    prefs.setDiskInterface("ide");
+                    prefs.setDisplay("virtio");
+                    toast("Preset applied (next start)");
+                });
         item("Memory", prefs.memoryMb() + " MiB", () -> numberDialog("Memory (MiB)",
                 prefs.memoryMb(), 128, 16384, prefs::setMemoryMb));
         item("CPUs", Integer.toString(prefs.cpus()), () -> numberDialog("Virtual CPUs",
                 prefs.cpus(), 1, 16, prefs::setCpus));
         item("Machine", "q35".equals(prefs.machine()) ? "q35 (modern)" : "pc / i440fx (legacy)",
-                () -> choice("Machine type", new String[]{"q35 (modern, AHCI/SATA)",
-                                "pc / i440fx (legacy, IDE)"},
+                () -> choice("Machine type", new String[]{"q35 (modern, SATA disk)",
+                                "pc / i440fx (legacy, IDE disk: Windows XP and older)"},
                         "q35".equals(prefs.machine()) ? 0 : 1,
                         i -> prefs.setMachine(i == 0 ? "q35" : "pc")));
         item("Disk interface", "virtio".equals(prefs.diskInterface())
@@ -395,11 +529,66 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                                 "VirtIO block (faster, needs virtio drivers)"},
                         "virtio".equals(prefs.diskInterface()) ? 1 : 0,
                         i -> prefs.setDiskInterface(i == 1 ? "virtio" : "ide")));
+        item("Touch input", prefs.touchscreen()
+                        ? "Touchscreen: fingers touch the VM's screen (Windows 7+ / Linux)"
+                        : "Mouse: tap = click, long press = right click (Windows XP)",
+                () -> {
+                    prefs.setTouchscreen(!prefs.touchscreen());
+                    toast("Applies at the next VM start");
+                    refreshMenu();
+                    openDrawerSilently();
+                });
+        if (SPen.supported(this, prefs)) {
+            item("S Pen", prefs.spenEnabled()
+                            ? "Pen tablet with pressure and tilt (Windows 7+ / Linux); "
+                            + "Windows XP: turn off to use it as a mouse"
+                            : "Off: the S Pen works as a mouse",
+                    () -> {
+                        prefs.setSpenEnabled(!prefs.spenEnabled());
+                        toast("Applies at the next VM start");
+                        refreshMenu();
+                        openDrawerSilently();
+                    });
+        }
+        item("Phone disk", prefs.shareEnabled()
+                        ? "On: drive PHONE shows " + shortPath(prefs.sharePath())
+                        : "Off (show the phone's files as a disk in the VM)",
+                () -> {
+                    prefs.setShareEnabled(!prefs.shareEnabled());
+                    if (prefs.shareEnabled()) {
+                        checkShareAccess();
+                    }
+                    refreshMenu();
+                    openDrawerSilently();
+                });
+        item("Phone disk folder", shortPath(prefs.sharePath()), this::shareFolderDialog);
+        item("ACPI compatibility for Windows XP / 2003", prefs.xpAcpiCompat()
+                        ? "On (no 64-bit PCI window: avoids STOP 0xA5)" : "Off",
+                () -> {
+                    prefs.setXpAcpiCompat(!prefs.xpAcpiCompat());
+                    refreshMenu();
+                    openDrawerSilently();
+                });
+        item("ACPI", prefs.acpi() ? "On" : "Off (no ACPI tables; 64-bit Windows needs ACPI)",
+                () -> {
+                    prefs.setAcpi(!prefs.acpi());
+                    refreshMenu();
+                    openDrawerSilently();
+                });
         item("Network", prefs.network() ? "On (NAT, e1000)" : "Off", () -> {
             prefs.setNetwork(!prefs.network());
             refreshMenu();
             openDrawerSilently();
         });
+        item("JIT mode", jitName(prefs.jitMode()), () -> choice("JIT mode (next start)",
+                new String[]{"Default (multi-threaded)",
+                        "Single-threaded (slower, most compatible)",
+                        "Split W^X (separate write/execute mappings)",
+                        "BTI protection on (hardening; may crash on some phones)"},
+                "single".equals(prefs.jitMode()) ? 1 : "splitwx".equals(prefs.jitMode()) ? 2
+                        : "bti".equals(prefs.jitMode()) ? 3 : 0,
+                i -> prefs.setJitMode(i == 1 ? "single" : i == 2 ? "splitwx" : i == 3 ? "bti"
+                        : "default")));
         item("Extra QEMU arguments", prefs.extraArgs().isEmpty() ? "none" : prefs.extraArgs(),
                 () -> textDialog("Extra QEMU arguments", prefs.extraArgs(),
                         InputType.TYPE_CLASS_TEXT, prefs::setExtraArgs));
@@ -412,6 +601,14 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         item("Convert image to qcow2…", "raw, vmdk, vdi, vhdx → qcow2",
                 () -> pick(REQ_TOOL_CONVERT));
         item("QEMU monitor & log", "Run monitor commands, see QEMU output", this::consoleDialog);
+        item("Last stop report", "Why QEMU last stopped, with its log", () -> {
+            ExitReport r = ExitReport.last(this);
+            if (r == null) {
+                toast("QEMU has not stopped yet");
+            } else {
+                showExitReport(r);
+            }
+        });
         if (!StoragePaths.hasAllFilesAccess(this)) {
             item("Allow file access", "Use disks and ISOs where they are, without copying",
                     this::requestAllFilesAccess);
@@ -511,6 +708,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         }
         int[] size = display.desiredGuestSize();
         VmConfig cfg = prefs.toConfig(size[0], size[1]);
+        cfg.spen = prefs.spenEnabled() && SPen.supported(this, prefs);
         service.clearLog();
         guestRes = "";
         display.detach("Starting VM…");
@@ -558,6 +756,8 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                             rfb = c;
                             display.attach(c);
                             display.requestFocus();
+                            connectPen(gen);
+                            connectTouch(gen);
                         });
                         c.run();
                         return;
@@ -615,7 +815,71 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         };
     }
 
+    /** Connects the fingers to QEMU's touchscreen, if the VM has one. */
+    private void connectTouch(int gen) {
+        File sock = launcher.touchSocket();
+        if (!sock.exists()) {
+            return;
+        }
+        new Thread(() -> {
+            for (int attempt = 0; attempt < 50 && gen == displayGen; attempt++) {
+                try {
+                    PenClient c = PenClient.connect(sock.getAbsolutePath());
+                    runOnUiThread(() -> {
+                        if (gen != displayGen) {
+                            c.close();
+                            return;
+                        }
+                        touchClient = c;
+                        display.setTouch(c);
+                    });
+                    return;
+                } catch (IOException e) {
+                    SystemClock.sleep(100);
+                }
+            }
+        }, "touch-connect").start();
+    }
+
+    /** Connects the S Pen to QEMU's pen tablet, if the VM has one. */
+    private void connectPen(int gen) {
+        File sock = launcher.penSocket();
+        if (!sock.exists()) {
+            return;
+        }
+        new Thread(() -> {
+            for (int attempt = 0; attempt < 50 && gen == displayGen; attempt++) {
+                try {
+                    PenClient c = PenClient.connect(sock.getAbsolutePath());
+                    runOnUiThread(() -> {
+                        if (gen != displayGen) {
+                            c.close();
+                            return;
+                        }
+                        penClient = c;
+                        display.setPen(c);
+                    });
+                    return;
+                } catch (IOException e) {
+                    SystemClock.sleep(100);
+                }
+            }
+        }, "pen-connect").start();
+    }
+
     private void disconnectDisplay(String message) {
+        PenClient tc = touchClient;
+        touchClient = null;
+        display.setTouch(null);
+        if (tc != null) {
+            tc.close();
+        }
+        PenClient pc = penClient;
+        penClient = null;
+        display.setPen(null);
+        if (pc != null) {
+            pc.close();
+        }
         displayGen++;
         RfbClient c = rfb;
         rfb = null;
@@ -750,6 +1014,19 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         }
         Uri uri = data.getData();
         switch (requestCode) {
+            case REQ_SHARE_FOLDER: {
+                String path = StoragePaths.resolveTree(uri);
+                if (path == null) {
+                    alert("Unsupported folder", "Choose a folder in the phone's internal "
+                            + "storage or on an SD card.");
+                } else {
+                    prefs.setSharePath(path);
+                    prefs.setShareEnabled(true);
+                    checkShareAccess();
+                    refreshMenu();
+                }
+                break;
+            }
             case REQ_DISK:
                 usePicked(uri, true);
                 break;
@@ -1036,21 +1313,40 @@ public class MainActivity extends Activity implements DisplayView.Callback {
     }
 
     private void scaleDialog() {
-        float[] values = {1f, 0.75f, 0.5f, 0.33f};
-        String[] labels = new String[values.length];
-        int checked = 2;
-        for (int i = 0; i < values.length; i++) {
-            labels[i] = Math.round(values[i] * 100) + "%";
-            if (Math.abs(values[i] - prefs.scale()) < 0.01f) {
+        float[] scales = {1f, 0.75f, 0.5f, 0.33f};
+        int[][] fixed = {{800, 600}, {1024, 768}, {1280, 720}, {1366, 768},
+                {1600, 900}, {1920, 1080}};
+        String[] labels = new String[scales.length + fixed.length];
+        int[] cur = prefs.fixedResolution();
+        int checked = -1;
+        for (int i = 0; i < scales.length; i++) {
+            labels[i] = "Match the screen, " + Math.round(scales[i] * 100) + "%";
+            if (cur[0] == 0 && Math.abs(scales[i] - prefs.scale()) < 0.01f) {
                 checked = i;
             }
         }
-        new AlertDialog.Builder(this).setTitle("VM resolution (relative to the phone screen)")
+        for (int i = 0; i < fixed.length; i++) {
+            labels[scales.length + i] = sizeString(fixed[i]);
+            if (cur[0] == fixed[i][0] && cur[1] == fixed[i][1]) {
+                checked = scales.length + i;
+            }
+        }
+        new AlertDialog.Builder(this).setTitle("VM screen resolution")
                 .setSingleChoiceItems(labels, checked, (d, i) -> {
-                    prefs.setScale(values[i]);
-                    display.setScale(values[i]);
+                    if (i < scales.length) {
+                        prefs.setFixedResolution(0, 0);
+                        prefs.setScale(scales[i]);
+                        display.setScale(scales[i]);
+                    } else {
+                        int[] r = fixed[i - scales.length];
+                        prefs.setFixedResolution(r[0], r[1]);
+                        display.setFixedResolution(r[0], r[1]);
+                    }
                     d.dismiss();
-                    toast("VM screen: " + sizeString(display.desiredGuestSize()));
+                    boolean live = service != null && service.isRunning()
+                            && "virtio".equals(prefs.display());
+                    toast("VM screen: " + sizeString(display.desiredGuestSize())
+                            + (live ? " (applied now)" : " (at next start / needs virtio-vga)"));
                 }).show();
     }
 
@@ -1157,6 +1453,139 @@ public class MainActivity extends Activity implements DisplayView.Callback {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------------------------
+    // Phone disk (vvfat view of a phone folder)
+    // ------------------------------------------------------------------
+
+    private static String shortPath(String p) {
+        String root = android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
+        if (p.equals(root)) {
+            return "whole internal storage";
+        }
+        return p.startsWith(root + "/") ? p.substring(root.length() + 1) : p;
+    }
+
+    private void shareFolderDialog() {
+        String root = android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
+        String[] items = {"Whole internal storage", "Download", "DCIM (photos)",
+                "Documents", "Choose a folder\u2026"};
+        new AlertDialog.Builder(this)
+                .setTitle("Folder shown as the PHONE disk")
+                .setItems(items, (d, i) -> {
+                    if (i == 4) {
+                        try {
+                            startActivityForResult(
+                                    new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SHARE_FOLDER);
+                        } catch (RuntimeException e) {
+                            toast("No folder picker available");
+                        }
+                        return;
+                    }
+                    String[] sub = {"", "/Download", "/DCIM", "/Documents"};
+                    prefs.setSharePath(root + sub[i]);
+                    prefs.setShareEnabled(true);
+                    checkShareAccess();
+                    refreshMenu();
+                }).show();
+    }
+
+    /** The QEMU process reads the folder directly: it needs "All files access". */
+    private void checkShareAccess() {
+        File dir = new File(prefs.sharePath());
+        if (StoragePaths.hasAllFilesAccess(this) && dir.canRead()) {
+            toast("PHONE disk: " + shortPath(prefs.sharePath())
+                    + " (read-only for the phone, up to ~4 GB; applies at next start)");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("File access needed")
+                .setMessage("To show the phone's files in the VM, allow \"All files access\" "
+                        + "for this app.")
+                .setPositiveButton("Allow access", (d, w) -> requestAllFilesAccess())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private static String jitName(String j) {
+        if ("single".equals(j)) {
+            return "Single-threaded";
+        }
+        if ("splitwx".equals(j)) {
+            return "Split W^X";
+        }
+        if ("bti".equals(j)) {
+            return "BTI protection on";
+        }
+        return "Default (multi-threaded)";
+    }
+
+    // ------------------------------------------------------------------
+    // Exit report: why QEMU stopped, with a copyable log
+    // ------------------------------------------------------------------
+
+    /** Shows the report of the last stop if it was not shown yet. */
+    private boolean showExitReportIfAny() {
+        ExitReport r = ExitReport.takeUnseen(this);
+        if (r == null || isFinishing()) {
+            return false;
+        }
+        showExitReport(r);
+        return true;
+    }
+
+    private void showExitReport(ExitReport r) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(8), dp(24), 0);
+        TextView reason = new TextView(this);
+        reason.setText(r.describe() + (r.isCrash()
+                ? "\n\nPlease copy the log and report it: the lines starting with "
+                + "\"qemu: fatal signal\" show where it crashed."
+                : ""));
+        reason.setTypeface(Typeface.DEFAULT_BOLD);
+        reason.setPadding(0, 0, 0, dp(8));
+        box.addView(reason);
+        TextView log = new TextView(this);
+        log.setText(r.log.isEmpty() ? "(no output)" : r.log);
+        log.setTypeface(Typeface.MONOSPACE);
+        log.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        log.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(log);
+        int h = Math.round(getResources().getDisplayMetrics().heightPixels * 0.5f);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h));
+        sv.post(() -> sv.fullScroll(View.FOCUS_DOWN));
+
+        String full = r.describe() + "\n\n" + r.log;
+        new AlertDialog.Builder(this)
+                .setTitle(r.exitCode == 0 ? "VM stopped" : r.isCrash() ? "QEMU crashed" : "QEMU stopped")
+                .setView(box)
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Copy log", (d, w) -> {
+                    ClipboardManager cm = getSystemService(ClipboardManager.class);
+                    cm.setPrimaryClip(ClipData.newPlainText("QEMU log", full));
+                    toast("Log copied");
+                })
+                .setNegativeButton("Share", (d, w) -> {
+                    Intent send = new Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "QEMU log")
+                            .putExtra(Intent.EXTRA_TEXT, full);
+                    startActivity(Intent.createChooser(send, "Share QEMU log"));
+                })
+                .show();
+    }
+
+    private static String displayName(String d) {
+        if ("std".equals(d)) {
+            return "Standard VGA (fixed size)";
+        }
+        if ("cirrus".equals(d)) {
+            return "Cirrus (Windows XP / old systems)";
+        }
+        return "virtio-vga (follows rotation)";
     }
 
     private static String name(String path) {

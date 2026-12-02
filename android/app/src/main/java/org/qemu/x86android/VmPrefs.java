@@ -88,12 +88,89 @@ final class VmPrefs {
         p.edit().putBoolean("bootcd", v).apply();
     }
 
+    /** Fixed guest resolution, or {0, 0} to follow the phone screen. */
+    int[] fixedResolution() {
+        return new int[]{p.getInt("resw", 0), p.getInt("resh", 0)};
+    }
+
+    void setFixedResolution(int w, int h) {
+        p.edit().putInt("resw", w).putInt("resh", h).apply();
+    }
+
     float scale() {
         return p.getFloat("scale", 0.5f);
     }
 
     void setScale(float v) {
         p.edit().putFloat("scale", v).apply();
+    }
+
+    boolean acpi() {
+        return p.getBoolean("acpi", true);
+    }
+
+    void setAcpi(boolean v) {
+        p.edit().putBoolean("acpi", v).apply();
+    }
+
+    boolean xpAcpiCompat() {
+        return p.getBoolean("xpacpi", false);
+    }
+
+    void setXpAcpiCompat(boolean v) {
+        p.edit().putBoolean("xpacpi", v).apply();
+    }
+
+    boolean shareEnabled() {
+        return p.getBoolean("share", false);
+    }
+
+    void setShareEnabled(boolean v) {
+        p.edit().putBoolean("share", v).apply();
+    }
+
+    /** Folder shown as the PHONE disk (default: whole internal storage). */
+    String sharePath() {
+        return p.getString("sharepath",
+                android.os.Environment.getExternalStorageDirectory().getAbsolutePath());
+    }
+
+    void setSharePath(String v) {
+        p.edit().putString("sharepath", v).apply();
+    }
+
+    /** Fingers drive a virtual touchscreen (true) or the mouse (false). */
+    boolean touchscreen() {
+        return p.getBoolean("touchscreen", true);
+    }
+
+    void setTouchscreen(boolean v) {
+        p.edit().putBoolean("touchscreen", v).apply();
+    }
+
+    boolean spenEnabled() {
+        return p.getBoolean("spen", true);
+    }
+
+    void setSpenEnabled(boolean v) {
+        p.edit().putBoolean("spen", v).apply();
+    }
+
+    /** An S Pen event was seen on this (Samsung) device. */
+    boolean spenSeen() {
+        return p.getBoolean("spenseen", false);
+    }
+
+    void setSpenSeen() {
+        p.edit().putBoolean("spenseen", true).apply();
+    }
+
+    String jitMode() {
+        return p.getString("jit", "default");
+    }
+
+    void setJitMode(String v) {
+        p.edit().putString("jit", v).apply();
     }
 
     String extraArgs() {
@@ -124,6 +201,11 @@ final class VmPrefs {
         c.display = display();
         c.network = network();
         c.extraArgs = extraArgs();
+        c.jitMode = jitMode();
+        c.acpi = acpi();
+        c.xpAcpiCompat = xpAcpiCompat();
+        c.sharePath = shareEnabled() ? sharePath() : null;
+        c.touchscreen = touchscreen();
         c.displayWidth = displayW;
         c.displayHeight = displayH;
         return c;

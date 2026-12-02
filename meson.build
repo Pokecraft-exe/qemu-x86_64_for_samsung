@@ -508,6 +508,12 @@ if host_os == 'windows'
 elif host_os == 'emscripten'
   supported_backends += ['wasm']
 else
+  # Local Android port: bionic's sigsetjmp/siglongjmp sign the saved return
+  # address with per-thread PAC keys, which breaks coroutines that move
+  # between threads. Use the PAC-free assembly backend there.
+  if host_machine.cpu_family() == 'aarch64' and cc.get_define('__ANDROID__') != ''
+    supported_backends += ['android']
+  endif
   if host_os != 'darwin' and cc.links(ucontext_probe)
     supported_backends += ['ucontext']
   endif

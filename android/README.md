@@ -17,16 +17,22 @@ bash build-apk-termux.sh
 
 The script:
 
-1. installs any missing Termux packages (`openjdk-17`, `aapt2`, `d8`,
-   `apksigner`, `zipalign`, `zip`, `unzip`);
+1. installs any missing Termux packages (`aapt2`, `python`, `openssl-tool`,
+   `unzip`, `curl`);
 2. downloads `android.jar` (SDK Platform 34) once, after asking you to accept
-   the Android SDK license. You can pass your own copy with `ANDROID_JAR=...`;
-3. links the manifest and firmware with `aapt2`, compiles the Java code with
-   `javac` and `d8`, adds the QEMU executables, then aligns and signs the APK
-   with a debug key (`~/.android/debug.keystore`, created on the first run;
-   keep it so later builds install as updates);
-4. writes `android/build-apk/QEMU-x86_64.apk` and copies it to Downloads if
-   you have run `termux-setup-storage`. Install it from your file manager
+   the Android SDK license (or pass your own copy with `ANDROID_JAR=...`);
+3. links the manifest and firmware with `aapt2`;
+4. gets the app code (`classes.dex`): if Java works in your Termux it
+   compiles `app/src/main/java` (OpenJDK + Google's d8). On many Android 15+
+   phones every Java program in Termux aborts with *"Native registration
+   unable to find class ...ProtoLogNative"*, so it otherwise uses the
+   committed `prebuilt/classes.dex`, built from the same sources;
+5. adds the code and the QEMU executables, aligns and signs the APK
+   (APK Signature Scheme v2) with `tools/apk_sign.py`, which uses only Python
+   and openssl. The key is `~/.android/qemu-apk-key.pem` (created on the
+   first run; keep it so later builds install as updates);
+6. writes `android/build-apk/QEMU-x86_64.apk` and copies it to Downloads if
+   you ran `termux-setup-storage`. Install it from your file manager
    (allow "install unknown apps" for it).
 
 No Gradle, Android Studio or NDK is needed. The QEMU executables are already

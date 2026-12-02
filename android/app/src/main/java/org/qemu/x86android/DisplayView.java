@@ -11,6 +11,7 @@ import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.PointerIcon;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -50,8 +51,14 @@ public class DisplayView extends View implements RfbClient.Listener {
 
     private RfbClient client;
     private Callback callback;
+    /** S Pen -> virtual pen tablet; null when not in use. */
+    private PenClient pen;
+    /** Fingers -> virtual touchscreen; null = fingers act as a mouse. */
+    private PenClient touch;
+    private Runnable onPenSeen;
     private Bitmap bitmap;
     private float scale = 0.5f;
+    private int fixedW, fixedH;
     private String message = "VM not running";
 
     private int lastRequestW, lastRequestH;
@@ -105,15 +112,46 @@ public class DisplayView extends View implements RfbClient.Listener {
         callback = cb;
     }
 
+    /** Routes S Pen input to the VM's pen tablet (null = S Pen acts as a mouse). */
+    public void setPen(PenClient p) {
+        pen = p;
+    }
+
+    /** Routes finger input to the VM's touchscreen (null = fingers act as a mouse). */
+    public void setTouch(PenClient t) {
+        touch = t;
+    }
+
+    /** Called (once per event) when an S Pen event is seen. */
+    public void setOnPenSeen(Runnable r) {
+        onPenSeen = r;
+    }
+
     /** Guest pixels per phone pixel (1.0 = native resolution). */
     public void setScale(float s) {
         scale = Math.max(0.25f, Math.min(1f, s));
+        fixedW = fixedH = 0;
+        lastRequestW = lastRequestH = 0;
+        scheduleSizeUpdate();
+    }
+
+    /**
+     * Fixed guest resolution (0, 0 = follow the screen). Applied at once
+     * while the VM runs, like plugging in another monitor (needs the
+     * virtio-vga adapter and a virtio-gpu driver in the guest).
+     */
+    public void setFixedResolution(int w, int h) {
+        fixedW = w;
+        fixedH = h;
         lastRequestW = lastRequestH = 0;
         scheduleSizeUpdate();
     }
 
     /** Guest display size that matches this view and the scale. */
     public int[] desiredGuestSize() {
+        if (fixedW > 0 && fixedH > 0) {
+            return new int[]{fixedW, fixedH};
+        }
         int w = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
         int h = getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels;
         int gw = Math.max(320, Math.round(w * scale)) & ~7;
@@ -293,6 +331,123 @@ public class DisplayView extends View implements RfbClient.Listener {
     // Pointer input
     // ------------------------------------------------------------------
 
+    // ------------------------------------------------------------------
+    // Fingers -> HID multi-touch screen
+    // ------------------------------------------------------------------
+
+    private static final int MAX_CONTACTS = 5;
+
+    /** @return true if the event was sent to the touchscreen */
+    private boolean handleTouch(MotionEvent e) {
+        PenClient t = touch;
+        if (t == null || t.isClosed() || dst.width() == 0) {
+            return false;   // no touchscreen: fingers act as a mouse
+        }
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            requestFocus();
+        }
+        // Batched older samples first, for smooth moves.
+        if (action == MotionEvent.ACTION_MOVE) {
+            for (int h = 0; h < e.getHistorySize(); h++) {
+                touchFrame(t, e, h, -1, false);
+            }
+        }
+        boolean allUp = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+        int liftedIndex = action == MotionEvent.ACTION_POINTER_UP ? e.getActionIndex() : -1;
+        touchFrame(t, e, -1, liftedIndex, allUp);
+        return true;
+    }
+
+    /** One frame with all contacts; h = history index, or -1 for current. */
+    private void touchFrame(PenClient t, MotionEvent e, int h, int liftedIndex, boolean allUp) {
+        int n = Math.min(e.getPointerCount(), MAX_CONTACTS);
+        byte[] p = new byte[2 + MAX_CONTACTS * 6];
+        p[0] = 0x54;
+        p[1] = (byte) n;
+        for (int i = 0; i < n; i++) {
+            float vx = h < 0 ? e.getX(i) : e.getHistoricalX(i, h);
+            float vy = h < 0 ? e.getY(i) : e.getHistoricalY(i, h);
+            int x = Math.round(Math.max(0f, Math.min(1f, (vx - dst.left) / dst.width())) * 32767);
+            int y = Math.round(Math.max(0f, Math.min(1f, (vy - dst.top) / dst.height())) * 32767);
+            boolean tip = !allUp && i != liftedIndex;
+            int o = 2 + i * 6;
+            p[o] = (byte) (e.getPointerId(i) & 0x7f);
+            p[o + 1] = (byte) (tip ? 1 : 0);
+            p[o + 2] = (byte) x;
+            p[o + 3] = (byte) (x >> 8);
+            p[o + 4] = (byte) y;
+            p[o + 5] = (byte) (y >> 8);
+        }
+        t.sendRaw(p);
+    }
+
+    // ------------------------------------------------------------------
+    // S Pen -> HID pen tablet
+    // ------------------------------------------------------------------
+
+    /** @return true if the event was sent to the pen tablet */
+    private boolean handlePen(MotionEvent e) {
+        if (onPenSeen != null) {
+            onPenSeen.run();
+        }
+        PenClient p = pen;
+        if (p == null || p.isClosed() || dst.width() == 0) {
+            return false;   // no pen tablet: the S Pen works as a mouse
+        }
+        int action = e.getActionMasked();
+        boolean eraser = e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER;
+        boolean barrel = (e.getButtonState()
+                & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_SECONDARY)) != 0;
+
+        if (action == MotionEvent.ACTION_HOVER_EXIT || action == MotionEvent.ACTION_CANCEL) {
+            penSample(p, 0, e.getX(), e.getY(), 0, 0, 0);
+            return true;
+        }
+        boolean touching = action == MotionEvent.ACTION_DOWN
+                || action == MotionEvent.ACTION_MOVE
+                || action == MotionEvent.ACTION_POINTER_DOWN;
+        int flags = PenClient.IN_RANGE
+                | (barrel ? PenClient.BARREL : 0)
+                | (eraser ? PenClient.INVERT : 0)
+                | (touching ? (eraser ? PenClient.ERASER : PenClient.TIP) : 0);
+
+        // Older samples batched into this event give smooth strokes.
+        for (int h = 0; h < e.getHistorySize(); h++) {
+            penSample(p, flags, e.getHistoricalX(h), e.getHistoricalY(h),
+                    touching ? e.getHistoricalPressure(h) : 0,
+                    e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, h),
+                    e.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, h));
+        }
+        penSample(p, flags, e.getX(), e.getY(), touching ? e.getPressure() : 0,
+                e.getAxisValue(MotionEvent.AXIS_TILT),
+                e.getAxisValue(MotionEvent.AXIS_ORIENTATION));
+        return true;
+    }
+
+    private void penSample(PenClient p, int flags, float vx, float vy, float pressure,
+                           float tilt, float orientation) {
+        float nx = (vx - dst.left) / dst.width();
+        float ny = (vy - dst.top) / dst.height();
+        int x = Math.round(Math.max(0f, Math.min(1f, nx)) * 32767);
+        int y = Math.round(Math.max(0f, Math.min(1f, ny)) * 32767);
+        int z = Math.round(Math.max(0f, Math.min(1f, pressure)) * 4095);
+        if ((flags & (PenClient.TIP | PenClient.ERASER)) != 0 && z == 0) {
+            z = 1;   // touching with zero pressure would read as hovering
+        }
+        // Android: tilt = angle from the screen normal, orientation = direction
+        // the pen leans (0 = towards the top, +pi/2 = right). HID: X tilt
+        // positive to the right, Y tilt positive towards the bottom.
+        double t = Math.tan(Math.min(tilt, 1.55f));
+        int tiltX = (int) Math.round(Math.toDegrees(Math.atan(Math.sin(orientation) * t)));
+        int tiltY = (int) Math.round(Math.toDegrees(Math.atan(-Math.cos(orientation) * t)));
+        p.send(flags, x, y, z, clampTilt(tiltX), clampTilt(tiltY));
+    }
+
+    private static int clampTilt(int v) {
+        return Math.max(-90, Math.min(90, v));
+    }
+
     private int fbX(float x) {
         RfbClient c = client;
         if (c == null || dst.width() == 0) {
@@ -331,6 +486,12 @@ public class DisplayView extends View implements RfbClient.Listener {
     public boolean onTouchEvent(MotionEvent e) {
         if (client == null) {
             return super.onTouchEvent(e);
+        }
+        if (SPen.isPen(e) && handlePen(e)) {
+            return true;
+        }
+        if (!e.isFromSource(InputDevice.SOURCE_MOUSE) && !SPen.isPen(e) && handleTouch(e)) {
+            return true;
         }
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) {
             return onMouseEvent(e);
@@ -400,6 +561,18 @@ public class DisplayView extends View implements RfbClient.Listener {
         return s / e.getPointerCount();
     }
 
+    /**
+     * Hide Android's own mouse cursor over the VM screen: the guest draws its
+     * cursor, so a connected mouse would otherwise show two.
+     */
+    @Override
+    public PointerIcon onResolvePointerIcon(MotionEvent e, int pointerIndex) {
+        if (client != null && e.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            return PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_NULL);
+        }
+        return super.onResolvePointerIcon(e, pointerIndex);
+    }
+
     /** Hardware mouse (USB/Bluetooth/DeX): pass buttons straight through. */
     private boolean onMouseEvent(MotionEvent e) {
         int bs = e.getButtonState();
@@ -420,6 +593,9 @@ public class DisplayView extends View implements RfbClient.Listener {
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent e) {
+        if (client != null && SPen.isPen(e) && handlePen(e)) {
+            return true;
+        }
         if (client != null && e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_HOVER_MOVE:

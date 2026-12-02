@@ -75,7 +75,8 @@ public class QemuService extends Service {
                 : (VmConfig) intent.getSerializableExtra(EXTRA_CONFIG);
         if (cfg == null) {
             if (!launcher.isRunning()) {
-                onVmExit();
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
             }
             return START_NOT_STICKY;
         }
@@ -88,7 +89,7 @@ public class QemuService extends Service {
                 notifyState(true);
             } catch (IOException | RuntimeException e) {
                 log("Failed to start QEMU: " + e.getMessage());
-                onVmExit();
+                onVmExit(-1);
             }
         }
         return START_NOT_STICKY;
@@ -185,7 +186,15 @@ public class QemuService extends Service {
         }
     }
 
-    private void onVmExit() {
+    private void onVmExit(int exitCode) {
+        // Keep the log and the reason so the activity can show them.
+        StringBuilder sb = new StringBuilder();
+        synchronized (logLines) {
+            for (String l : logLines) {
+                sb.append(l).append('\n');
+            }
+        }
+        ExitReport.save(this, exitCode, sb.toString());
         releaseWakeLock();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
@@ -217,14 +226,21 @@ public class QemuService extends Service {
         return new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("QEMU x86_64")
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setSmallIcon(notificationIcon())
                 .setContentIntent(open)
                 .addAction(new Notification.Action.Builder(null, "Force stop", stop).build())
                 .setOngoing(true)
                 .build();
     }
 
-    private void updateNotification(String text) {
+    /** QEMU silhouette (res/drawable-xxx/ic_notification.png), looked up by name
+     *  because the Termux build does not generate an R class. */
+    private int notificationIcon() {
+        int id = getResources().getIdentifier("ic_notification", "drawable", getPackageName());
+        return id != 0 ? id : android.R.drawable.ic_media_play;
+    }
+
+        private void updateNotification(String text) {
         getSystemService(NotificationManager.class)
                 .notify(NOTIFICATION_ID, buildNotification(text));
     }
