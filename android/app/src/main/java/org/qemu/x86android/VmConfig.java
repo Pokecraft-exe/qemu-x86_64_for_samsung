@@ -35,6 +35,12 @@ public class VmConfig implements Serializable {
     public String diskInterface = "ide";
     /** Absolute path to an ISO image, or null (empty CD drive). */
     public String isoPath;
+    /**
+     * Folder of the phone shown to the guest as an extra FAT disk (label
+     * PHONE), or null. Read from the phone only: guest writes go to a
+     * temporary overlay and are discarded when QEMU stops.
+     */
+    public String sharePath;
     /** Boot from the CD first. */
     public boolean bootFromCd = true;
     /**
@@ -89,6 +95,13 @@ public class VmConfig implements Serializable {
                 add(a, "-drive", "file=" + escape(diskPath)
                         + ",format=qcow2,if=ide,index=0,media=disk,cache=writeback,id=hd0");
             }
+        }
+        if (sharePath != null) {
+            // Second IDE disk (primary slave). vvfat builds a FAT16 view of
+            // the folder (up to ~4 GiB; what does not fit is left out and
+            // reported in the log).
+            add(a, "-drive", "if=ide,index=1,id=phone,driver=vvfat,dir=" + escape(sharePath)
+                    + ",fat-type=16,x-large-fat16=on,label=PHONE,snapshot=on");
         }
         // Always create the CD drive so an ISO can be inserted/ejected later
         // with the monitor ("change cd0 <file>", "eject -f cd0").

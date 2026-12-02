@@ -112,6 +112,24 @@ final class VmPrefs {
         p.edit().putBoolean("xpacpi", v).apply();
     }
 
+    boolean shareEnabled() {
+        return p.getBoolean("share", false);
+    }
+
+    void setShareEnabled(boolean v) {
+        p.edit().putBoolean("share", v).apply();
+    }
+
+    /** Folder shown as the PHONE disk (default: whole internal storage). */
+    String sharePath() {
+        return p.getString("sharepath",
+                android.os.Environment.getExternalStorageDirectory().getAbsolutePath());
+    }
+
+    void setSharePath(String v) {
+        p.edit().putString("sharepath", v).apply();
+    }
+
     String jitMode() {
         return p.getString("jit", "default");
     }
@@ -151,6 +169,7 @@ final class VmPrefs {
         c.jitMode = jitMode();
         c.acpi = acpi();
         c.xpAcpiCompat = xpAcpiCompat();
+        c.sharePath = shareEnabled() ? sharePath() : null;
         c.displayWidth = displayW;
         c.displayHeight = displayH;
         return c;

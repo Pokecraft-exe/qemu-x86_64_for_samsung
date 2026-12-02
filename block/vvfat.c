@@ -335,6 +335,19 @@ typedef struct BDRVVVFATState {
     const char* path;
     int downcase_short_names;
 
+    /*
+     * x-large-fat16 (local Android port): ~4 GiB FAT16 disk with 64 KiB
+     * clusters; entries that cannot be represented (unreadable
+     * directories, files > 2 GiB, content beyond the capacity) are left
+     * out instead of failing.
+     */
+    bool large;
+    uint32_t cluster_budget;
+    uint32_t clusters_reserved;
+    unsigned long skipped_files;
+    unsigned long skipped_dirs;
+    uint64_t skipped_bytes;
+
     Error *migration_blocker;
 } BDRVVVFATState;
 
@@ -758,9 +771,13 @@ static int read_directory(BDRVVVFATState* s, int mapping_index)
 
     assert(mapping->mode & MODE_DIRECTORY);
 
-    if(!dir) {
+    if (!dir && (!s->large || first_cluster == 0)) {
         mapping->end = mapping->begin;
         return -1;
+    }
+    if (!dir) {
+        /* Unreadable subdirectory: show it empty. */
+        s->skipped_dirs++;
     }
 
     i = mapping->info.dir.first_dir_index =
@@ -770,10 +787,18 @@ static int read_directory(BDRVVVFATState* s, int mapping_index)
         /* create the top entries of a subdirectory */
         (void)create_short_and_long_name(s, i, ".", 1);
         (void)create_short_and_long_name(s, i, "..", 1);
+        if (!dir) {
+            direntry = array_get(&(s->directory), i);
+            direntry->attributes = 0x10;
+            set_begin_of_direntry(direntry, first_cluster);
+            direntry = array_get(&(s->directory), i + 1);
+            direntry->attributes = 0x10;
+            set_begin_of_direntry(direntry, first_cluster_of_parent);
+        }
     }
 
     /* actually read the directory, and allocate the mappings */
-    while((entry=readdir(dir))) {
+    while (dir && (entry = readdir(dir))) {
         unsigned int length=strlen(dirname)+2+strlen(entry->d_name);
         char* buffer;
         struct stat st;
@@ -795,6 +820,34 @@ static int read_directory(BDRVVVFATState* s, int mapping_index)
         if(stat(buffer,&st)<0) {
             g_free(buffer);
             continue;
+        }
+
+        if (s->large && !is_dot && !is_dotdot) {
+            uint64_t need;
+
+            if (!S_ISDIR(st.st_mode) &&
+                (!S_ISREG(st.st_mode) || st.st_size > 0x7fffffff ||
+                 access(buffer, R_OK) != 0)) {
+                /* special file, too big for FAT, or unreadable */
+                s->skipped_files++;
+                s->skipped_bytes += S_ISREG(st.st_mode) ? st.st_size : 0;
+                g_free(buffer);
+                continue;
+            }
+            need = S_ISDIR(st.st_mode) ? 1 :
+                   DIV_ROUND_UP((uint64_t)st.st_size, s->cluster_size);
+            if (s->clusters_reserved + need > s->cluster_budget) {
+                /* the disk is full */
+                if (S_ISDIR(st.st_mode)) {
+                    s->skipped_dirs++;
+                } else {
+                    s->skipped_files++;
+                    s->skipped_bytes += st.st_size;
+                }
+                g_free(buffer);
+                continue;
+            }
+            s->clusters_reserved += need;
         }
 
         /* create directory entry for this file */
@@ -851,7 +904,9 @@ static int read_directory(BDRVVVFATState* s, int mapping_index)
             g_free(buffer);
         }
     }
-    closedir(dir);
+    if (dir) {
+        closedir(dir);
+    }
 
     /* fill with zeroes up to the end of the cluster */
     while(s->directory.next%(0x10*s->sectors_per_cluster)) {
@@ -935,6 +990,8 @@ static int init_directories(BDRVVVFATState* s,
     /* TODO: if there are more entries, bootsector has to be adjusted! */
     s->root_entries = 0x02 * 0x10 * s->sectors_per_cluster;
     s->cluster_count=sector2cluster(s, s->sector_count);
+    /* keep ~2% for directory clusters */
+    s->cluster_budget = s->cluster_count - MAX(64, s->cluster_count / 50);
 
     mapping = array_get_next(&(s->mapping));
     mapping->begin = 0;
@@ -1082,6 +1139,11 @@ static QemuOptsList runtime_opts = {
             .type = QEMU_OPT_BOOL,
             .help = "Make the image writable",
         },
+        {
+            .name = "x-large-fat16",
+            .type = QEMU_OPT_BOOL,
+            .help = "~4 GiB FAT16 disk (64 KiB clusters); skip what does not fit",
+        },
         { /* end of list */ }
     },
 };
@@ -1164,6 +1226,12 @@ static int vvfat_open(BlockDriverState *bs, QDict *options, int flags,
 
     s->fat_type = qemu_opt_get_number(opts, "fat-type", 0);
     floppy = qemu_opt_get_bool(opts, "floppy", false);
+    s->large = qemu_opt_get_bool(opts, "x-large-fat16", false);
+    if (s->large && (floppy || (s->fat_type && s->fat_type != 16))) {
+        error_setg(errp, "x-large-fat16 needs a FAT16 hard disk");
+        ret = -EINVAL;
+        goto fail;
+    }
 
     memset(s->volume_label, ' ', sizeof(s->volume_label));
     label = qemu_opt_get(opts, "label");
@@ -1200,6 +1268,11 @@ static int vvfat_open(BlockDriverState *bs, QDict *options, int flags,
         cyls = s->fat_type == 12 ? 64 : 1024;
         heads = 16;
         secs = 63;
+        if (s->large) {
+            /* 522*255*63 sectors with 64 KiB clusters: 65510 clusters */
+            cyls = 522;
+            heads = 255;
+        }
     }
 
     switch (s->fat_type) {
@@ -1219,7 +1292,7 @@ static int vvfat_open(BlockDriverState *bs, QDict *options, int flags,
     s->bs = bs;
 
     /* LATER TODO: if FAT32, adjust */
-    s->sectors_per_cluster=0x10;
+    s->sectors_per_cluster = s->large ? 0x80 : 0x10;
 
     s->current_cluster=0xffffffff;
 
@@ -1256,6 +1329,14 @@ static int vvfat_open(BlockDriverState *bs, QDict *options, int flags,
     if (init_directories(s, dirname, heads, secs, errp)) {
         ret = -EIO;
         goto fail;
+    }
+
+    if (s->large && (s->skipped_files || s->skipped_dirs)) {
+        warn_report("vvfat: %s: left out %lu file(s) (%" PRIu64 " MiB) and "
+                    "%lu unreadable or non-fitting folder(s); the disk holds "
+                    "about %u MiB", dirname, s->skipped_files,
+                    s->skipped_bytes >> 20, s->skipped_dirs,
+                    (unsigned)((uint64_t)s->cluster_count * s->cluster_size >> 20));
     }
 
     s->sector_count = s->offset_to_root_dir
@@ -3246,6 +3327,7 @@ static const char *const vvfat_strong_runtime_opts[] = {
     "floppy",
     "label",
     "rw",
+    "x-large-fat16",
 
     NULL
 };

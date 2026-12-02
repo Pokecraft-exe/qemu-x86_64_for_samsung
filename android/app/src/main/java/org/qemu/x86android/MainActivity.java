@@ -58,6 +58,7 @@ public class MainActivity extends Activity implements DisplayView.Callback {
     private static final int REQ_TOOL_RESIZE = 4;
     private static final int REQ_TOOL_CONVERT = 5;
     private static final int REQ_TOOL_CHECK = 6;
+    private static final int REQ_SHARE_FOLDER = 7;
 
     private VmPrefs prefs;
     private QemuLauncher launcher;
@@ -419,6 +420,18 @@ public class MainActivity extends Activity implements DisplayView.Callback {
                                 "VirtIO block (faster, needs virtio drivers)"},
                         "virtio".equals(prefs.diskInterface()) ? 1 : 0,
                         i -> prefs.setDiskInterface(i == 1 ? "virtio" : "ide")));
+        item("Phone disk", prefs.shareEnabled()
+                        ? "On: drive PHONE shows " + shortPath(prefs.sharePath())
+                        : "Off (show the phone's files as a disk in the VM)",
+                () -> {
+                    prefs.setShareEnabled(!prefs.shareEnabled());
+                    if (prefs.shareEnabled()) {
+                        checkShareAccess();
+                    }
+                    refreshMenu();
+                    openDrawerSilently();
+                });
+        item("Phone disk folder", shortPath(prefs.sharePath()), this::shareFolderDialog);
         item("ACPI compatibility for Windows XP / 2003", prefs.xpAcpiCompat()
                         ? "On (no 64-bit PCI window: avoids STOP 0xA5)" : "Off",
                 () -> {
@@ -804,6 +817,19 @@ public class MainActivity extends Activity implements DisplayView.Callback {
         }
         Uri uri = data.getData();
         switch (requestCode) {
+            case REQ_SHARE_FOLDER: {
+                String path = StoragePaths.resolveTree(uri);
+                if (path == null) {
+                    alert("Unsupported folder", "Choose a folder in the phone's internal "
+                            + "storage or on an SD card.");
+                } else {
+                    prefs.setSharePath(path);
+                    prefs.setShareEnabled(true);
+                    checkShareAccess();
+                    refreshMenu();
+                }
+                break;
+            }
             case REQ_DISK:
                 usePicked(uri, true);
                 break;
@@ -1211,6 +1237,59 @@ public class MainActivity extends Activity implements DisplayView.Callback {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------------------------
+    // Phone disk (vvfat view of a phone folder)
+    // ------------------------------------------------------------------
+
+    private static String shortPath(String p) {
+        String root = android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
+        if (p.equals(root)) {
+            return "whole internal storage";
+        }
+        return p.startsWith(root + "/") ? p.substring(root.length() + 1) : p;
+    }
+
+    private void shareFolderDialog() {
+        String root = android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
+        String[] items = {"Whole internal storage", "Download", "DCIM (photos)",
+                "Documents", "Choose a folder\u2026"};
+        new AlertDialog.Builder(this)
+                .setTitle("Folder shown as the PHONE disk")
+                .setItems(items, (d, i) -> {
+                    if (i == 4) {
+                        try {
+                            startActivityForResult(
+                                    new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SHARE_FOLDER);
+                        } catch (RuntimeException e) {
+                            toast("No folder picker available");
+                        }
+                        return;
+                    }
+                    String[] sub = {"", "/Download", "/DCIM", "/Documents"};
+                    prefs.setSharePath(root + sub[i]);
+                    prefs.setShareEnabled(true);
+                    checkShareAccess();
+                    refreshMenu();
+                }).show();
+    }
+
+    /** The QEMU process reads the folder directly: it needs "All files access". */
+    private void checkShareAccess() {
+        File dir = new File(prefs.sharePath());
+        if (StoragePaths.hasAllFilesAccess(this) && dir.canRead()) {
+            toast("PHONE disk: " + shortPath(prefs.sharePath())
+                    + " (read-only for the phone, up to ~4 GB; applies at next start)");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("File access needed")
+                .setMessage("To show the phone's files in the VM, allow \"All files access\" "
+                        + "for this app.")
+                .setPositiveButton("Allow access", (d, w) -> requestAllFilesAccess())
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private static String jitName(String j) {
